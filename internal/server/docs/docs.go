@@ -25,7 +25,7 @@ const docTemplate = `{
     "paths": {
         "/alice/webhook": {
             "post": {
-                "description": "Accepts an Alice Dialogs request and answers a greeting on a new session or an echo on a repeat utterance. Every request must carry the shared secret. The route performs no memory or IoT access.",
+                "description": "Accepts an Alice Dialogs request and answers with a persona dialog shaped for Yandex TTS. Authorized repeat turns use the LLM under a per-request wall-clock deadline and fall back instantly on outage. Anonymous and new sessions get greeting or echo only. Every request must carry the shared secret. The route performs no memory or IoT access.",
                 "consumes": [
                     "application/json"
                 ],
@@ -184,6 +184,14 @@ const docTemplate = `{
                 }
             }
         },
+        "alice.RequestState": {
+            "type": "object",
+            "properties": {
+                "session": {
+                    "type": "object"
+                }
+            }
+        },
         "alice.Response": {
             "type": "object",
             "properties": {
@@ -192,6 +200,10 @@ const docTemplate = `{
                 },
                 "session": {
                     "$ref": "#/definitions/alice.ResponseSession"
+                },
+                "session_state": {
+                    "description": "SessionState is echoed verbatim, bounded to MaxSessionStateBytes.",
+                    "type": "object"
                 },
                 "version": {
                     "type": "string"
@@ -285,6 +297,14 @@ const docTemplate = `{
                 },
                 "session": {
                     "$ref": "#/definitions/alice.Session"
+                },
+                "state": {
+                    "description": "State carries the saved session state under state.session, the nested\nshape Yandex sends. It is echoed on every response as session_state.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/alice.RequestState"
+                        }
+                    ]
                 },
                 "version": {
                     "type": "string"

@@ -18,7 +18,7 @@
 <h3 align="center">alice-companion</h3>
 
   <p align="center">
-    Opinionated Go service template with Fiber API, OpenAPI docs, health endpoints, and Fx-based modular DI.
+    Go backend for an Alice voice skill — LLM dialog with persona, Yandex TTS shaping, and instant fallback.
     <br />
     <a href="https://github.com/capcom6/alice-companion"><strong>Explore the docs »</strong></a>
     <br />
@@ -33,11 +33,14 @@
 
 <!-- TABLE OF CONTENTS -->
 - [About The Project](#about-the-project)
+  - [Features](#features)
   - [Built With](#built-with)
 - [Getting Started](#getting-started)
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
 - [Usage](#usage)
+- [Configuration](#configuration)
+  - [Alice webhook URL](#alice-webhook-url)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
@@ -49,17 +52,26 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-This repository is a production-oriented starter for backend services in Go. It ships with:
+alice-companion is a Go service that answers Alice Dialogs webhooks. Each turn runs a short persona dialog: authorized sessions call an OpenAI-compatible LLM under a wall-clock deadline, replies are stripped and shaped for Yandex TTS, and any failure falls back instantly to a greeting or echo so the skill never stalls.
 
-* HTTP server bootstrapped with Fiber and dependency injection via Uber Fx.
-* Version + health endpoints using `healthfx`.
-* Swagger/OpenAPI docs endpoint under `/api/v1/docs`.
-* Modular business domain example with CLI commands (serve, one-shot tasks).
+It ships with:
 
-Use this template when you want a fast path to shipping APIs with a clean module layout.
+* `POST /api/v1/alice/webhook` authenticated by a shared secret in the URL `key` parameter.
+* LLM dialog with configurable persona, bounded in-memory history, and fallback-only mode when no API key is set.
+* SQLite persistence (pure-Go driver) with Goose migrations.
+* HTTP server on Fiber with dependency injection via Uber Fx, OpenAPI docs, and health endpoints.
+* CLI commands (`serve`, one-shot `example`).
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
+### Features
+
+* **Alice webhook** — accepts Dialogs requests, answers with plain text plus Yandex TTS markup; anonymous and new sessions get greeting or echo only, never the LLM.
+* **LLM dialog** — OpenAI-compatible chat completions with a Russian persona prompt, per-turn deadline, and instant fallback on outage or empty completion.
+* **TTS shaping** — markdown/SSML stripped, sentence count capped, Yandex pause markup injected; raw output never opens markup by accident.
+* **Dialog memory** — bounded in-memory history (64 dialogs × 6 turns) keyed by user, not by application id.
+* **Observability** — Prometheus counters for LLM requests and fallbacks (`alice_llm_*`), structured request logs.
+* **SQLite out of the box** — no external database server; migrations run on startup via Goose.
 
 ### Built With
 
@@ -145,18 +157,15 @@ Default server address is `127.0.0.1:3000`.
 
 Helpful endpoints:
 
-* Health endpoints (via `healthfx`), typically under `/health`.
+* Health: `GET /health`, `/health/live`, `/health/ready`, `/health/startup`.
 * OpenAPI docs: `http://127.0.0.1:3000/api/v1/docs`.
+* Alice webhook: `POST /api/v1/alice/webhook?key=<secret>`.
 
-Configuration:
+Dialog behavior:
 
-* Environment variables are loaded via `go-core-fx/config`.
-* You can point to a YAML file using:
-  ```sh
-  export CONFIG_PATH=./config.local.yaml
-  ```
-* The app-wide default HTTP client is configured via `http_client` (`proxy_url`, `bypass`, `timeout`, `max_idle_conns`, `max_idle_conns_per_host`, `idle_conn_timeout`, `tls.*`); unset/zero values inherit the standard library defaults.
-* The Alice Dialogs webhook is `POST /api/v1/alice/webhook?key=<secret>`, where `<secret>` comes from `ALICE__SHARED_SECRET`. Put the full public HTTPS URL in the skill's **Webhook URL** field, for example `https://<public-host>/api/v1/alice/webhook?key=<secret>`; the default listener, `127.0.0.1:3000`, is not public, so forward HTTPS requests from a public host to it with a reverse proxy or tunnel. An empty secret or a missing or wrong `key` returns 401. Percent-encode the secret when building the URL (for example, `+` becomes `%2B`), or restrict it to unreserved characters; otherwise query parsing changes it and the request returns 401. Request logs record the path, not the full URL, so the key is not written to application logs. Still redact query strings in proxy and access logs.
+* New sessions and anonymous turns get a greeting or echo fallback — no LLM call.
+* With an API key configured, authorized turns call the LLM under a per-turn wall-clock deadline; on any failure the service answers with the same instant fallback.
+* Without an API key the service boots in fallback-only mode and never calls an LLM.
 
 Quality checks:
 
@@ -171,12 +180,36 @@ make coverage
 
 
 
+<!-- CONFIGURATION -->
+## Configuration
+
+Configuration loads through `go-core-fx/config` with precedence: optional YAML file < `.env` < process environment. Copy [`.env.example`](.env.example) to `.env` — it is the full reference for every variable, its format, and its default.
+
+The app boots with no environment variables set. These two are required for the service to work as intended:
+
+| Variable               | Purpose                                                                    |
+| ---------------------- | -------------------------------------------------------------------------- |
+| `ALICE__SHARED_SECRET` | Webhook secret; an empty value rejects every request with 401              |
+| `LLM__API_KEY`         | Enables the LLM dialog; empty keeps the app in fallback-only greeting/echo |
+
+All other variables are optional and documented with defaults and examples in [`.env.example`](.env.example).
+
+### Alice webhook URL
+
+The Alice Dialogs webhook is `POST /api/v1/alice/webhook?key=<secret>`, where `<secret>` comes from `ALICE__SHARED_SECRET`. Put the full public HTTPS URL in the skill's **Webhook URL** field, for example `https://<public-host>/api/v1/alice/webhook?key=<secret>`; the default listener, `127.0.0.1:3000`, is not public, so forward HTTPS requests from a public host to it with a reverse proxy or tunnel. An empty secret or a missing or wrong `key` returns 401. Percent-encode the secret when building the URL (for example, `+` becomes `%2B`), or restrict it to unreserved characters; otherwise query parsing changes it and the request returns 401. Request logs record the path, not the full URL, so the key is not written to application logs. Still redact query strings in proxy and access logs.
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+
+
 <!-- ROADMAP -->
 ## Roadmap
 
 - [x] Fiber API scaffold
 - [x] OpenAPI + Swagger integration
-- [ ] Database module integration
+- [x] Database module integration (SQLite via Bun + Goose migrations)
+- [x] Alice webhook with shared-secret auth
+- [x] LLM dialog with persona and fallback
 - [ ] Auth middleware and RBAC
 - [ ] CI release pipeline hardening
 
@@ -247,9 +280,9 @@ Project Link: [https://github.com/capcom6/alice-companion](https://github.com/ca
 [issues-url]: https://github.com/capcom6/alice-companion/issues
 [license-shield]: https://img.shields.io/github/license/capcom6/alice-companion.svg?style=for-the-badge
 [license-url]: https://github.com/capcom6/alice-companion/blob/master/LICENSE
-[go-shield]: https://img.shields.io/badge/go-1.25%2B-00ADD8?style=for-the-badge&logo=go
+[go-shield]: https://img.shields.io/badge/go-1.26%2B-00ADD8?style=for-the-badge&logo=go
 [go-url]: https://go.dev/
-[fiber-shield]: https://img.shields.io/badge/Fiber-v2-00b894?style=for-the-badge
+[fiber-shield]: https://img.shields.io/badge/Fiber-v3-00b894?style=for-the-badge
 [fiber-url]: https://github.com/gofiber/fiber
 [fx-shield]: https://img.shields.io/badge/Uber%20Fx-DI-6f42c1?style=for-the-badge
 [fx-url]: https://github.com/uber-go/fx

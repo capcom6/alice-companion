@@ -5,9 +5,11 @@ import (
 	"fmt"
 
 	"github.com/capcom6/alice-companion/internal/cache"
+	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/config"
 	"github.com/capcom6/alice-companion/internal/db"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/server"
 	"github.com/go-core-fx/bunfx"
 	"github.com/go-core-fx/cachefx"
@@ -35,7 +37,32 @@ func Command(version healthfx.Version) *cli.Command {
 }
 
 func run(ctx context.Context, version healthfx.Version) error {
-	app := fx.New(
+	app := fx.New(options(version)...)
+
+	startCtx, cancelStart := context.WithTimeout(ctx, app.StartTimeout())
+	defer cancelStart()
+
+	if err := app.Start(startCtx); err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+
+	select {
+	case <-ctx.Done():
+	case <-app.Done():
+	}
+
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), app.StopTimeout())
+	defer cancelStop()
+
+	if err := app.Stop(stopCtx); err != nil {
+		return fmt.Errorf("failed to stop app: %w", err)
+	}
+
+	return nil
+}
+
+func options(version healthfx.Version) []fx.Option {
+	return []fx.Option{
 		// CORE MODULES
 		logger.Module(),
 		logger.WithFxDefaultLogger(),
@@ -66,6 +93,8 @@ func run(ctx context.Context, version healthfx.Version) error {
 		// BUSINESS MODULES
 		fx.Supply(version),
 		example.Module(true),
+		llm.Module(),
+		chat.Module(),
 
 		fx.Invoke(func(lc fx.Lifecycle, logger *zap.Logger) {
 			lc.Append(fx.Hook{
@@ -79,26 +108,5 @@ func run(ctx context.Context, version healthfx.Version) error {
 				},
 			})
 		}),
-	)
-
-	startCtx, cancelStart := context.WithTimeout(ctx, app.StartTimeout())
-	defer cancelStart()
-
-	if err := app.Start(startCtx); err != nil {
-		return fmt.Errorf("start: %w", err)
 	}
-
-	select {
-	case <-ctx.Done():
-	case <-app.Done():
-	}
-
-	stopCtx, cancelStop := context.WithTimeout(context.Background(), app.StopTimeout())
-	defer cancelStop()
-
-	if err := app.Stop(stopCtx); err != nil {
-		return fmt.Errorf("failed to stop app: %w", err)
-	}
-
-	return nil
 }
