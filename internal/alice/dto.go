@@ -1,5 +1,5 @@
-// Package alice contains the Alice Dialogs protocol DTOs and the greeting and
-// echo logic served by the HTTP webhook.
+// Package alice contains the Alice Dialogs protocol DTOs and protocol
+// response helpers.
 package alice
 
 import (
@@ -23,6 +23,8 @@ const (
 	MaxButtonPayloadLength = 4096
 	// MaxSessionIDLength caps session.session_id in characters.
 	MaxSessionIDLength = 64
+	// MaxSessionStateBytes caps the echoed session_state payload.
+	MaxSessionStateBytes = 1024
 
 	maxMessageID int64 = 99_999_999
 )
@@ -34,6 +36,16 @@ type WebhookRequest struct {
 	Session Session   `json:"session"`
 	Request Utterance `json:"request"`
 	Version string    `json:"version"`
+
+	// State carries the saved session state under state.session, the nested
+	// shape Yandex sends. It is echoed on every response as session_state.
+	State *RequestState `json:"state,omitempty"`
+}
+
+// RequestState is the request state block. Only the session slice is read and
+// echoed; the user and application slices are not handled yet.
+type RequestState struct {
+	Session json.RawMessage `json:"session,omitempty" swaggertype:"object"`
 }
 
 // Meta carries request metadata used for correlation and diagnostics.
@@ -77,6 +89,9 @@ type Response struct {
 	Version  string          `json:"version"`
 	Session  ResponseSession `json:"session"`
 	Response ResponseBody    `json:"response"`
+
+	// SessionState is echoed verbatim, bounded to MaxSessionStateBytes.
+	SessionState json.RawMessage `json:"session_state,omitempty" swaggertype:"object"`
 }
 
 // ResponseSession echoes the request session identifiers.
@@ -106,6 +121,7 @@ func (r *Response) Normalize() {
 	r.Version = ProtocolVersion
 	r.Session.SessionID = truncateRunes(r.Session.SessionID, MaxSessionIDLength)
 	r.Session.MessageID = clampMessageID(r.Session.MessageID)
+	r.SessionState = normalizeSessionState(r.SessionState)
 	r.Response.Text = truncateRunes(r.Response.Text, MaxTextLength)
 	r.Response.TTS = truncateRunes(r.Response.TTS, MaxTTSLength)
 
@@ -114,6 +130,53 @@ func (r *Response) Normalize() {
 		button.Title = truncateRunes(button.Title, MaxButtonTitleLength)
 		button.URL = truncateBytes(button.URL, MaxButtonURLLength)
 	}
+}
+
+// BuildResponse assembles a protocol response for a webhook request with the
+// given spoken text and TTS text. It is pure DTO assembly: version, session
+// echo, response body and Normalize, with no application decisions.
+func BuildResponse(req *WebhookRequest, text, shaped string) Response {
+	resp := Response{
+		Version: ProtocolVersion,
+		Session: ResponseSession{
+			MessageID: req.Session.MessageID,
+			SessionID: req.Session.SessionID,
+		},
+		Response: ResponseBody{
+			Text:       text,
+			TTS:        shaped,
+			EndSession: false,
+			Buttons:    nil,
+		},
+		SessionState: requestSessionState(req),
+	}
+	resp.Normalize()
+
+	return resp
+}
+
+func requestSessionState(req *WebhookRequest) json.RawMessage {
+	if req.State == nil {
+		return nil
+	}
+
+	return req.State.Session
+}
+
+func normalizeSessionState(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+
+	// The protocol caps the state at MaxSessionStateBytes on the wire, so the
+	// check measures the encoded form the response encoder emits: json.Marshal
+	// HTML-escapes <, > and & exactly like the Fiber response path does.
+	encoded, err := json.Marshal(raw)
+	if err != nil || len(encoded) > MaxSessionStateBytes {
+		return json.RawMessage("null")
+	}
+
+	return json.RawMessage(encoded)
 }
 
 func clampMessageID(id int64) int64 {

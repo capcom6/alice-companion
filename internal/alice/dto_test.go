@@ -72,6 +72,54 @@ func TestResponseNormalizeKeepsShortValues(t *testing.T) {
 	assert.Equal(t, "hello", resp.Response.TTS)
 }
 
+func TestResponseNormalizeMeasuresSessionStateEncodedSize(t *testing.T) {
+	t.Parallel()
+
+	// 208 raw bytes; the encoder escapes each '<' to six bytes, so the
+	// emitted form is 1208 bytes and must be dropped to null.
+	resp := alice.Response{
+		SessionState: json.RawMessage(`{"x":"` + strings.Repeat("<", 200) + `"}`),
+	}
+	resp.Normalize()
+
+	assert.JSONEq(t, `null`, string(resp.SessionState))
+}
+
+func TestResponseNormalizeKeepsShortEncodedSessionState(t *testing.T) {
+	t.Parallel()
+
+	raw := json.RawMessage(`{"x":"` + strings.Repeat("a", 200) + `"}`)
+	resp := alice.Response{SessionState: raw}
+	resp.Normalize()
+
+	assert.JSONEq(t, string(raw), string(resp.SessionState))
+}
+
+func TestResponseNormalizeKeepsAbsentSessionStateOmitted(t *testing.T) {
+	t.Parallel()
+
+	resp := alice.Response{}
+	resp.Normalize()
+	assert.Nil(t, resp.SessionState)
+
+	data, err := json.Marshal(resp)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "session_state")
+}
+
+func TestBuildResponseEchoesNestedRequestState(t *testing.T) {
+	t.Parallel()
+
+	req := alice.WebhookRequest{
+		State: &alice.RequestState{Session: json.RawMessage(`{"value":10}`)},
+	}
+	resp := alice.BuildResponse(&req, "text", "tts")
+	assert.JSONEq(t, `{"value":10}`, string(resp.SessionState))
+
+	resp = alice.BuildResponse(&alice.WebhookRequest{}, "text", "tts")
+	assert.Nil(t, resp.SessionState)
+}
+
 func TestResponseBodySerializesEmptyText(t *testing.T) {
 	t.Parallel()
 
