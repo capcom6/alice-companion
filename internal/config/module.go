@@ -3,6 +3,7 @@ package config
 import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/go-core-fx/cachefx"
 	"github.com/go-core-fx/fiberfx"
 	"github.com/go-core-fx/fiberfx/openapi"
@@ -64,6 +65,15 @@ func Module() fx.Option {
 		fx.Provide(func(cfg Config) alice.Config {
 			return alice.Config{
 				SharedSecret: cfg.Alice.SharedSecret,
+			}
+		}),
+		fx.Provide(func(cfg Config) llm.Config {
+			return llm.Config{
+				BaseURL:   cfg.LLM.BaseURL,
+				Model:     cfg.LLM.Model,
+				APIKey:    cfg.LLM.APIKey,
+				Timeout:   cfg.LLM.Timeout,
+				MaxTokens: cfg.LLM.MaxTokens,
 			}
 		}),
 		fx.Provide(func(cfg Config) example.Config {

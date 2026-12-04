@@ -29,6 +29,7 @@ func Reply(req *WebhookRequest) Response {
 			EndSession: false,
 			Buttons:    nil,
 		},
+		SessionState: req.SessionState,
 	}
 	resp.Normalize()
 

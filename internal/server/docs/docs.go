@@ -25,7 +25,7 @@ const docTemplate = `{
     "paths": {
         "/alice/webhook": {
             "post": {
-                "description": "Accepts an Alice Dialogs request and answers a greeting on a new session or an echo on a repeat utterance. Every request must carry the shared secret. The route performs no memory or IoT access.",
+                "description": "Accepts an Alice Dialogs request and answers with a persona dialog shaped for Yandex TTS. Authorized repeat turns use the LLM under a per-request wall-clock deadline and fall back instantly on outage. Anonymous and new sessions get greeting or echo only. Every request must carry the shared secret. The route performs no memory or IoT access.",
                 "consumes": [
                     "application/json"
                 ],
@@ -193,6 +193,13 @@ const docTemplate = `{
                 "session": {
                     "$ref": "#/definitions/alice.ResponseSession"
                 },
+                "session_state": {
+                    "description": "SessionState is echoed verbatim, bounded to MaxSessionStateBytes.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
                 "version": {
                     "type": "string"
                 }
@@ -285,6 +292,13 @@ const docTemplate = `{
                 },
                 "session": {
                     "$ref": "#/definitions/alice.Session"
+                },
+                "session_state": {
+                    "description": "SessionState is the opaque Dialogs state echoed on every response.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
                 },
                 "version": {
                     "type": "string"

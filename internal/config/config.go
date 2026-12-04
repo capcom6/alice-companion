@@ -59,6 +59,19 @@ type aliceConfig struct {
 	SharedSecret string `koanf:"shared_secret"`
 }
 
+type llmConfig struct {
+	BaseURL   string        `koanf:"base_url"`
+	Model     string        `koanf:"model"`
+	APIKey    string        `koanf:"api_key"`
+	Timeout   time.Duration `koanf:"timeout"`
+	MaxTokens int           `koanf:"max_tokens"`
+}
+
+const (
+	defaultLLMTimeout   = 2500 * time.Millisecond
+	defaultLLMMaxTokens = 160
+)
+
 type Config struct {
 	HTTP       http             `koanf:"http"`
 	HTTPClient httpClientConfig `koanf:"http_client"`
@@ -66,6 +79,7 @@ type Config struct {
 	Cache      cacheConfig      `koanf:"cache"`
 
 	Alice aliceConfig `koanf:"alice"`
+	LLM   llmConfig   `koanf:"llm"`
 
 	Example exampleConfig `koanf:"example"`
 }
@@ -110,6 +124,14 @@ func Default() Config {
 
 		Alice: aliceConfig{
 			SharedSecret: "",
+		},
+
+		LLM: llmConfig{
+			BaseURL:   "",
+			Model:     "gpt-4o-mini",
+			APIKey:    "",
+			Timeout:   defaultLLMTimeout,
+			MaxTokens: defaultLLMMaxTokens,
 		},
 
 		Example: exampleConfig{
