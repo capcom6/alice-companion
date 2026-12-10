@@ -3,18 +3,29 @@ package alice_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/capcom6/alice-companion/internal/alice"
+	"github.com/capcom6/alice-companion/internal/chat"
+	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/server/auth"
 	alicehttp "github.com/capcom6/alice-companion/internal/server/handlers/alice"
 	"github.com/go-core-fx/fiberfx"
+	"github.com/go-core-fx/fiberfx/validation"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -24,6 +35,85 @@ import (
 
 const testSecret = "test-secret"
 
+const testChatDeadline = 2800 * time.Millisecond
+
+const completionPayloadFmt = `{"id":"x","object":"chat.completion","created":0,"model":"m",` +
+	`"choices":[{"index":0,"message":{"role":"assistant","content":%q},` +
+	`"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+
+func newSDK(config llm.Config, httpClient *http.Client) *openai.Client {
+	sdk := openai.NewClient(
+		option.WithAPIKey(config.APIKey),
+		option.WithBaseURL(config.BaseURL),
+		option.WithHTTPClient(httpClient),
+	)
+
+	return &sdk
+}
+
+type fakeCompletionTransport struct {
+	answer string
+	status int
+	calls  atomic.Int32
+}
+
+func newFakeCompletionTransport(answer string) *fakeCompletionTransport {
+	return &fakeCompletionTransport{answer: answer, status: http.StatusOK}
+}
+
+func newOutageTransport() *fakeCompletionTransport {
+	return &fakeCompletionTransport{status: http.StatusInternalServerError}
+}
+
+func (tr *fakeCompletionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.calls.Add(1)
+
+	payload := fmt.Sprintf(completionPayloadFmt, tr.answer)
+	status := tr.status
+	if status != http.StatusOK {
+		payload = `{"error":{"message":"forced outage"}}`
+	}
+
+	return &http.Response{
+		StatusCode: status,
+		Status:     strconv.Itoa(status) + " " + http.StatusText(status),
+		Body:       io.NopCloser(strings.NewReader(payload)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    req,
+	}, nil
+}
+
+func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm.Metrics) {
+	t.Helper()
+
+	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	config := llm.Config{
+		BaseURL:   "http://llm.test/v1",
+		Model:     "test-model",
+		APIKey:    "sk-test-key",
+		Timeout:   2500 * time.Millisecond,
+		MaxTokens: 64,
+	}
+	sdk := newSDK(config, &http.Client{Transport: transport})
+	require.NotNil(t, sdk)
+
+	svc := chat.New(
+		chat.Config{Deadline: testChatDeadline, Name: "Алиса", Prompt: ""},
+		llm.NewClient(config, sdk, metrics, zap.NewNop()),
+		metrics,
+		chat.NewDialogStore(),
+		zap.NewNop(),
+	)
+
+	return svc, metrics
+}
+
+func newOutageChat(t *testing.T) (*chat.Service, *llm.Metrics) {
+	t.Helper()
+
+	return newRealChat(t, newOutageTransport())
+}
+
 func newTestApp(t *testing.T, secret string) *fiber.App {
 	t.Helper()
 
@@ -32,9 +122,25 @@ func newTestApp(t *testing.T, secret string) *fiber.App {
 
 func newTestAppWithLogger(t *testing.T, secret string, logger *zap.Logger) *fiber.App {
 	t.Helper()
+	svc, _ := newOutageChat(t)
+
+	return newTestAppWithChat(t, secret, svc, logger)
+}
+
+func newTestAppWithChat(t *testing.T, secret string, chatService *chat.Service, logger *zap.Logger) *fiber.App {
+	t.Helper()
 
 	app := fiber.New(fiber.Config{ErrorHandler: fiberfx.NewJSONErrorHandler(logger)})
-	alicehttp.New(alice.Config{SharedSecret: secret}, validator.New(), logger).Register(app.Group("/api/v1"))
+	// Mirror internal/server/module.go: validation.Middleware maps the
+	// decorator's validation.Errors to HTTP 400.
+	v1 := app.Group("/api/v1")
+	v1.Use(validation.Middleware)
+	alicehttp.New(
+		alice.Config{SharedSecret: secret},
+		chatService,
+		validator.New(),
+		logger,
+	).Register(v1)
 
 	return app
 }
@@ -61,7 +167,7 @@ func doPostPath(t *testing.T, app *fiber.App, secret, path, body string) (int, [
 	require.NoError(t, err)
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 5 * time.Second})
 	require.NoError(t, err)
 
 	data, err := io.ReadAll(resp.Body)
@@ -310,6 +416,81 @@ func TestWebhookRejectsMalformedJSON(t *testing.T) {
 
 	var errResp fiberfx.ErrorResponse
 	require.NoError(t, json.Unmarshal(body, &errResp))
-	assert.Contains(t, errResp.Message, "failed to parse body")
+	// validation.DecorateWithBodyEx + validation.Middleware phrasing.
+	assert.Contains(t, errResp.Message, "unexpected end of JSON input")
 	assert.Equal(t, fiber.StatusBadRequest, errResp.Code)
+}
+
+func TestWebhookLLMReplyShapedForTTS(t *testing.T) {
+	t.Parallel()
+
+	transport := newFakeCompletionTransport("Привет! Я Алиса. Чем могу помочь?")
+	chatService, metrics := newRealChat(t, transport)
+	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
+
+	req := repeatRequest("привет")
+	req.SessionState = json.RawMessage(`"state-token"`)
+	status, body := doPost(t, app, testSecret, marshalRequest(t, req))
+	require.Equal(t, fiber.StatusOK, status)
+
+	resp := decodeResponse(t, body)
+	assert.Equal(t, "Привет! Я Алиса. Чем могу помочь?", resp.Response.Text)
+	assert.Contains(t, resp.Response.TTS, "+")
+	assert.Contains(t, resp.Response.TTS, "sil <[200]>")
+	assert.NotContains(t, resp.Response.TTS, "<speak")
+	assert.JSONEq(t, `"state-token"`, string(resp.SessionState))
+	assert.Equal(t, int32(1), transport.calls.Load())
+	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
+	assert.Zero(t, testutil.ToFloat64(metrics.Fallbacks))
+}
+
+func TestWebhookForcedOutageFallbackInsideDeadline(t *testing.T) {
+	t.Parallel()
+
+	chatService, metrics := newOutageChat(t)
+	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
+
+	started := time.Now()
+	status, body := doPost(t, app, testSecret, marshalRequest(t, repeatRequest("open the door")))
+	elapsed := time.Since(started)
+	require.Equal(t, fiber.StatusOK, status)
+
+	resp := decodeResponse(t, body)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.Text)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.TTS)
+	assert.Less(t, elapsed, 4500*time.Millisecond)
+	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
+}
+
+func TestWebhookAnonymousNeverCallsLLM(t *testing.T) {
+	t.Parallel()
+
+	transport := newFakeCompletionTransport("must not be used")
+	chatService, metrics := newRealChat(t, transport)
+	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
+
+	req := repeatRequest("hello there")
+	req.Session.User = nil
+	status, body := doPost(t, app, testSecret, marshalRequest(t, req))
+	require.Equal(t, fiber.StatusOK, status)
+
+	resp := decodeResponse(t, body)
+	assert.Equal(t, "Вы сказали: hello there", resp.Response.Text)
+	assert.Zero(t, transport.calls.Load())
+	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
+}
+
+func TestWebhookSessionStateEchoIsBounded(t *testing.T) {
+	t.Parallel()
+
+	app := newTestApp(t, testSecret)
+
+	req := repeatRequest("echo state")
+	req.SessionState = json.RawMessage(`"` + strings.Repeat("s", 1100) + `"`)
+	status, body := doPost(t, app, testSecret, marshalRequest(t, req))
+	require.Equal(t, fiber.StatusOK, status)
+
+	resp := decodeResponse(t, body)
+	assert.LessOrEqual(t, len(resp.SessionState), alice.MaxSessionStateBytes)
+	assert.JSONEq(t, `null`, string(resp.SessionState))
 }

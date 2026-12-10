@@ -59,6 +59,20 @@ type aliceConfig struct {
 	SharedSecret string `koanf:"shared_secret"`
 }
 
+type llmConfig struct {
+	BaseURL   string        `koanf:"base_url"`
+	Model     string        `koanf:"model"`
+	APIKey    string        `koanf:"api_key"`
+	Timeout   time.Duration `koanf:"timeout"`
+	MaxTokens int           `koanf:"max_tokens"`
+}
+
+type chatConfig struct {
+	Deadline time.Duration `koanf:"deadline"`
+	Name     string        `koanf:"name"`
+	Prompt   string        `koanf:"prompt"`
+}
+
 type Config struct {
 	HTTP       http             `koanf:"http"`
 	HTTPClient httpClientConfig `koanf:"http_client"`
@@ -66,11 +80,14 @@ type Config struct {
 	Cache      cacheConfig      `koanf:"cache"`
 
 	Alice aliceConfig `koanf:"alice"`
+	LLM   llmConfig   `koanf:"llm"`
+	Chat  chatConfig  `koanf:"chat"`
 
 	Example exampleConfig `koanf:"example"`
 }
 
 func Default() Config {
+	//nolint:mnd // default values
 	return Config{
 		HTTP: http{
 			Address:     "127.0.0.1:3000",
@@ -110,6 +127,20 @@ func Default() Config {
 
 		Alice: aliceConfig{
 			SharedSecret: "",
+		},
+
+		LLM: llmConfig{
+			BaseURL:   "",
+			Model:     "gpt-4o-mini",
+			APIKey:    "",
+			Timeout:   2500 * time.Millisecond,
+			MaxTokens: 160,
+		},
+
+		Chat: chatConfig{
+			Deadline: 2800 * time.Millisecond,
+			Name:     "Алиса",
+			Prompt:   "",
 		},
 
 		Example: exampleConfig{

@@ -1,5 +1,5 @@
-// Package alice contains the Alice Dialogs protocol DTOs and the greeting and
-// echo logic served by the HTTP webhook.
+// Package alice contains the Alice Dialogs protocol DTOs and protocol
+// response helpers.
 package alice
 
 import (
@@ -23,6 +23,8 @@ const (
 	MaxButtonPayloadLength = 4096
 	// MaxSessionIDLength caps session.session_id in characters.
 	MaxSessionIDLength = 64
+	// MaxSessionStateBytes caps the echoed session_state payload.
+	MaxSessionStateBytes = 1024
 
 	maxMessageID int64 = 99_999_999
 )
@@ -34,6 +36,9 @@ type WebhookRequest struct {
 	Session Session   `json:"session"`
 	Request Utterance `json:"request"`
 	Version string    `json:"version"`
+
+	// SessionState is the opaque Dialogs state echoed on every response.
+	SessionState json.RawMessage `json:"session_state,omitempty"`
 }
 
 // Meta carries request metadata used for correlation and diagnostics.
@@ -77,6 +82,9 @@ type Response struct {
 	Version  string          `json:"version"`
 	Session  ResponseSession `json:"session"`
 	Response ResponseBody    `json:"response"`
+
+	// SessionState is echoed verbatim, bounded to MaxSessionStateBytes.
+	SessionState json.RawMessage `json:"session_state,omitempty"`
 }
 
 // ResponseSession echoes the request session identifiers.
@@ -106,6 +114,7 @@ func (r *Response) Normalize() {
 	r.Version = ProtocolVersion
 	r.Session.SessionID = truncateRunes(r.Session.SessionID, MaxSessionIDLength)
 	r.Session.MessageID = clampMessageID(r.Session.MessageID)
+	r.SessionState = normalizeSessionState(r.SessionState)
 	r.Response.Text = truncateRunes(r.Response.Text, MaxTextLength)
 	r.Response.TTS = truncateRunes(r.Response.TTS, MaxTTSLength)
 
@@ -114,6 +123,37 @@ func (r *Response) Normalize() {
 		button.Title = truncateRunes(button.Title, MaxButtonTitleLength)
 		button.URL = truncateBytes(button.URL, MaxButtonURLLength)
 	}
+}
+
+// BuildResponse assembles a protocol response for a webhook request with the
+// given spoken text and TTS text. It is pure DTO assembly: version, session
+// echo, response body and Normalize, with no application decisions.
+func BuildResponse(req *WebhookRequest, text, shaped string) Response {
+	resp := Response{
+		Version: ProtocolVersion,
+		Session: ResponseSession{
+			MessageID: req.Session.MessageID,
+			SessionID: req.Session.SessionID,
+		},
+		Response: ResponseBody{
+			Text:       text,
+			TTS:        shaped,
+			EndSession: false,
+			Buttons:    nil,
+		},
+		SessionState: req.SessionState,
+	}
+	resp.Normalize()
+
+	return resp
+}
+
+func normalizeSessionState(raw json.RawMessage) json.RawMessage {
+	if len(raw) <= MaxSessionStateBytes {
+		return raw
+	}
+
+	return json.RawMessage("null")
 }
 
 func clampMessageID(id int64) int64 {
