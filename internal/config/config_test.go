@@ -54,3 +54,25 @@ func TestLLMConfigDefaults(t *testing.T) {
 	assert.Equal(t, 2500*time.Millisecond, cfg.LLM.Timeout)
 	assert.Positive(t, cfg.LLM.MaxTokens)
 }
+
+func TestChatConfigFromEnv(t *testing.T) {
+	t.Setenv("CHAT__DEADLINE", "2500ms")
+	t.Setenv("CHAT__NAME", "Бот")
+	t.Setenv("CHAT__PROMPT", "custom prompt")
+
+	cfg, err := config.New()
+	require.NoError(t, err)
+
+	assert.Equal(t, 2500*time.Millisecond, cfg.Chat.Deadline)
+	assert.Equal(t, "Бот", cfg.Chat.Name)
+	assert.Equal(t, "custom prompt", cfg.Chat.Prompt)
+}
+
+func TestChatConfigDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	assert.Equal(t, 2800*time.Millisecond, cfg.Chat.Deadline)
+	assert.Equal(t, "Алиса", cfg.Chat.Name)
+	assert.Empty(t, cfg.Chat.Prompt)
+}

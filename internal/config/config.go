@@ -67,10 +67,11 @@ type llmConfig struct {
 	MaxTokens int           `koanf:"max_tokens"`
 }
 
-const (
-	defaultLLMTimeout   = 2500 * time.Millisecond
-	defaultLLMMaxTokens = 160
-)
+type chatConfig struct {
+	Deadline time.Duration `koanf:"deadline"`
+	Name     string        `koanf:"name"`
+	Prompt   string        `koanf:"prompt"`
+}
 
 type Config struct {
 	HTTP       http             `koanf:"http"`
@@ -80,11 +81,13 @@ type Config struct {
 
 	Alice aliceConfig `koanf:"alice"`
 	LLM   llmConfig   `koanf:"llm"`
+	Chat  chatConfig  `koanf:"chat"`
 
 	Example exampleConfig `koanf:"example"`
 }
 
 func Default() Config {
+	//nolint:mnd // default values
 	return Config{
 		HTTP: http{
 			Address:     "127.0.0.1:3000",
@@ -130,8 +133,14 @@ func Default() Config {
 			BaseURL:   "",
 			Model:     "gpt-4o-mini",
 			APIKey:    "",
-			Timeout:   defaultLLMTimeout,
-			MaxTokens: defaultLLMMaxTokens,
+			Timeout:   2500 * time.Millisecond,
+			MaxTokens: 160,
+		},
+
+		Chat: chatConfig{
+			Deadline: 2800 * time.Millisecond,
+			Name:     "Алиса",
+			Prompt:   "",
 		},
 
 		Example: exampleConfig{

@@ -15,6 +15,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/llm"
+	"github.com/capcom6/alice-companion/internal/tts"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/prometheus/client_golang/prometheus"
@@ -27,6 +28,23 @@ import (
 const completionPayloadFmt = `{"id":"x","object":"chat.completion","created":0,"model":"m",` +
 	`"choices":[{"index":0,"message":{"role":"assistant","content":%q},` +
 	`"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+
+const (
+	testServiceDeadline = 2800 * time.Millisecond
+	testPersonaName     = "Алиса"
+)
+
+func countSentences(s string) int {
+	count := 0
+	for _, r := range s {
+		switch r {
+		case '.', '!', '?', '…':
+			count++
+		}
+	}
+
+	return count
+}
 
 func newSDK(config llm.Config, httpClient *http.Client) *openai.Client {
 	sdk := openai.NewClient(
@@ -116,10 +134,18 @@ func (tr *fakeLLMTransport) state() (int, [][]promptTurn) {
 	return tr.calls, prompts
 }
 
+func testChatConfig(deadline time.Duration) chat.Config {
+	return chat.Config{
+		Deadline: deadline,
+		Name:     testPersonaName,
+		Prompt:   "",
+	}
+}
+
 func newService(
 	t *testing.T,
 	transport http.RoundTripper,
-	deadline time.Duration,
+	cfg chat.Config,
 ) (*chat.Service, *llm.Metrics) {
 	t.Helper()
 
@@ -135,7 +161,7 @@ func newService(
 	require.NotNil(t, sdk)
 
 	svc := chat.New(
-		chat.Config{Deadline: deadline},
+		cfg,
 		llm.NewClient(config, sdk, metrics, zap.NewNop()),
 		metrics,
 		chat.NewDialogStore(),
@@ -178,7 +204,7 @@ var personaProbes = []struct {
 		name:       "status-in-persona",
 		utterance:  "как дела",
 		canned:     "Хорошо, спасибо! Алиса на связи.",
-		wantMarkup: []string{"sil <[200]>", "<[ал'иса]>"},
+		wantMarkup: []string{"sil <[200]>"},
 	},
 	{
 		name:       "help-in-persona",
@@ -193,14 +219,15 @@ func TestServicePersonaProbeTable(t *testing.T) {
 
 	for _, probe := range personaProbes {
 		transport := newFakeLLMTransport(probe.canned)
-		svc, metrics := newService(t, transport, chat.DefaultServiceDeadline)
+		svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
 		req := authorizedTurn(probe.utterance)
 
-		text, shaped := svc.Reply(context.Background(), &req)
+		resp := svc.Reply(context.Background(), &req)
+		text, shaped := resp.Response.Text, resp.Response.TTS
 
 		require.NotEmpty(t, text, probe.name)
 		require.NotEmpty(t, shaped, probe.name)
-		assert.LessOrEqual(t, countSentences(text), chat.MaxSentences, probe.name)
+		assert.LessOrEqual(t, countSentences(text), tts.MaxSentences, probe.name)
 		assert.NotContains(t, shaped, "<speak", probe.name)
 		for _, markup := range probe.wantMarkup {
 			assert.Contains(t, shaped, markup, probe.name)
@@ -218,16 +245,71 @@ func TestServicePersonaProbeTable(t *testing.T) {
 	}
 }
 
+func TestServiceDefaultPersonaIsByteIdentical(t *testing.T) {
+	t.Parallel()
+
+	const legacyPersona = "Ты Алиса, дружелюбный голосовой помощник. " +
+		"Отвечай по-русски, коротко и простыми предложениями (не больше трёх). " +
+		"Не используй Markdown, обычный SSML или технические термины. " +
+		"Если не знаешь ответ, честно скажи об этом."
+
+	transport := newFakeLLMTransport("Коротко.")
+	svc, _ := newService(t, transport, testChatConfig(testServiceDeadline))
+	req := authorizedTurn("привет")
+
+	_ = svc.Reply(context.Background(), &req)
+
+	_, prompts := transport.state()
+	require.NotEmpty(t, prompts)
+	require.NotEmpty(t, prompts[0])
+	assert.Equal(t, legacyPersona, prompts[0][0].Content)
+}
+
+func TestServicePersonaPromptOverride(t *testing.T) {
+	t.Parallel()
+
+	transport := newFakeLLMTransport("Коротко.")
+	cfg := testChatConfig(testServiceDeadline)
+	cfg.Prompt = "Только свой системный текст."
+	svc, _ := newService(t, transport, cfg)
+	req := authorizedTurn("привет")
+
+	_ = svc.Reply(context.Background(), &req)
+
+	_, prompts := transport.state()
+	require.NotEmpty(t, prompts)
+	require.NotEmpty(t, prompts[0])
+	assert.Equal(t, "Только свой системный текст.", prompts[0][0].Content)
+	assert.NotContains(t, prompts[0][0].Content, testPersonaName)
+}
+
+func TestServiceNewSessionGreetsWithoutLLM(t *testing.T) {
+	t.Parallel()
+
+	transport := newFakeLLMTransport("must not be used")
+	svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
+	req := authorizedTurn("привет")
+	req.Session.New = true
+
+	resp := svc.Reply(context.Background(), &req)
+
+	assert.Contains(t, resp.Response.Text, "Здравствуйте")
+	assert.NotContains(t, resp.Response.TTS, "<")
+	calls, _ := transport.state()
+	assert.Zero(t, calls)
+	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
+}
+
 func TestServiceFallbackOnLLMError(t *testing.T) {
 	t.Parallel()
 
-	svc, metrics := newService(t, newOutageTransport(), 50*time.Millisecond)
+	svc, metrics := newService(t, newOutageTransport(), testChatConfig(50*time.Millisecond))
 	req := authorizedTurn("open the door")
 
-	text, shaped := svc.Reply(context.Background(), &req)
+	resp := svc.Reply(context.Background(), &req)
 
-	assert.Equal(t, "Вы сказали: open the door", text)
-	assert.Equal(t, "Вы сказали: open the door", shaped)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.Text)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.TTS)
 	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
 	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
 }
@@ -235,14 +317,14 @@ func TestServiceFallbackOnLLMError(t *testing.T) {
 func TestServiceFallbackOnDeadline(t *testing.T) {
 	t.Parallel()
 
-	svc, metrics := newService(t, newBlockingTransport(), 20*time.Millisecond)
+	svc, metrics := newService(t, newBlockingTransport(), testChatConfig(20*time.Millisecond))
 	req := authorizedTurn("are you there")
 
 	started := time.Now()
-	text, _ := svc.Reply(context.Background(), &req)
+	resp := svc.Reply(context.Background(), &req)
 	elapsed := time.Since(started)
 
-	assert.Equal(t, "Вы сказали: are you there", text)
+	assert.Equal(t, "Вы сказали: are you there", resp.Response.Text)
 	assert.Less(t, elapsed, 500*time.Millisecond)
 	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
 }
@@ -251,13 +333,13 @@ func TestServiceAnonymousNeverCallsLLM(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("must not be used")
-	svc, metrics := newService(t, transport, chat.DefaultServiceDeadline)
+	svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
 	req := authorizedTurn("hello there")
 	req.Session.User = nil
 
-	text, _ := svc.Reply(context.Background(), &req)
+	resp := svc.Reply(context.Background(), &req)
 
-	assert.Equal(t, "Вы сказали: hello there", text)
+	assert.Equal(t, "Вы сказали: hello there", resp.Response.Text)
 	calls, _ := transport.state()
 	assert.Zero(t, calls)
 	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
@@ -268,11 +350,11 @@ func TestServiceHistoryStaysBounded(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("Коротко. Я здесь.")
-	svc, _ := newService(t, transport, chat.DefaultServiceDeadline)
+	svc, _ := newService(t, transport, testChatConfig(testServiceDeadline))
 
 	for range chat.MaxDialogTurns * 2 {
 		req := authorizedTurn("сообщение")
-		_, _ = svc.Reply(context.Background(), &req)
+		_ = svc.Reply(context.Background(), &req)
 	}
 
 	_, prompts := transport.state()

@@ -1,13 +1,11 @@
 package alice
 
 import (
-	"context"
-	"fmt"
-
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/server/auth"
 	"github.com/go-core-fx/fiberfx/handler"
+	"github.com/go-core-fx/fiberfx/validation"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
@@ -46,7 +44,11 @@ func New(
 
 // Register registers the Alice webhook route on the version 1 router.
 func (h *Handler) Register(r fiber.Router) {
-	r.Post("/alice/webhook", auth.New(h.secret), h.handle)
+	r.Post(
+		"/alice/webhook",
+		auth.New(h.secret),
+		validation.DecorateWithBodyEx(h.Validator, h.handle),
+	)
 }
 
 //	@Summary		Handle Alice Dialogs request
@@ -61,43 +63,10 @@ func (h *Handler) Register(r fiber.Router) {
 //	@Failure		401		{object}	fiberfx.ErrorResponse
 //	@Router			/alice/webhook [post]
 //
-// handle decodes the Dialogs request and answers it. Authentication runs in
-// the keyauth middleware registered on this route. Only session.user.user_id
-// authorizes the LLM path; anonymous turns stay on greeting/echo (locked D2).
-func (h *Handler) handle(c fiber.Ctx) error {
-	var req alice.WebhookRequest
-	if err := h.BodyParserValidator(c, &req); err != nil {
-		return fmt.Errorf("invalid request: %w", err)
-	}
-
-	if req.Session.New || req.Session.User == nil || req.Session.User.UserID == "" {
-		return c.JSON(alice.Reply(&req))
-	}
-
-	ctx, cancel := context.WithTimeout(c.Context(), chat.RequestDeadline)
-	defer cancel()
-
-	text, shaped := h.chat.Reply(ctx, &req)
-
-	return c.JSON(buildResponse(&req, text, shaped))
-}
-
-func buildResponse(req *alice.WebhookRequest, text, shaped string) alice.Response {
-	resp := alice.Response{
-		Version: alice.ProtocolVersion,
-		Session: alice.ResponseSession{
-			MessageID: req.Session.MessageID,
-			SessionID: req.Session.SessionID,
-		},
-		Response: alice.ResponseBody{
-			Text:       text,
-			TTS:        shaped,
-			EndSession: false,
-			Buttons:    nil,
-		},
-		SessionState: req.SessionState,
-	}
-	resp.Normalize()
-
-	return resp
+// handle delegates the whole turn to the chat service, which owns fallback
+// selection and timing. The route's DecorateWithBodyEx decorator parses and
+// validates the body before this runs; authentication runs in the keyauth
+// middleware registered first on this route.
+func (h *Handler) handle(c fiber.Ctx, req *alice.WebhookRequest) error {
+	return c.JSON(h.chat.Reply(c.Context(), req))
 }

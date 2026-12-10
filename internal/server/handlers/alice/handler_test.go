@@ -19,6 +19,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/server/auth"
 	alicehttp "github.com/capcom6/alice-companion/internal/server/handlers/alice"
 	"github.com/go-core-fx/fiberfx"
+	"github.com/go-core-fx/fiberfx/validation"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
 	"github.com/openai/openai-go/v3"
@@ -33,6 +34,8 @@ import (
 )
 
 const testSecret = "test-secret"
+
+const testChatDeadline = 2800 * time.Millisecond
 
 const completionPayloadFmt = `{"id":"x","object":"chat.completion","created":0,"model":"m",` +
 	`"choices":[{"index":0,"message":{"role":"assistant","content":%q},` +
@@ -95,7 +98,7 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm
 	require.NotNil(t, sdk)
 
 	svc := chat.New(
-		chat.Config{Deadline: chat.DefaultServiceDeadline},
+		chat.Config{Deadline: testChatDeadline, Name: "Алиса", Prompt: ""},
 		llm.NewClient(config, sdk, metrics, zap.NewNop()),
 		metrics,
 		chat.NewDialogStore(),
@@ -128,12 +131,16 @@ func newTestAppWithChat(t *testing.T, secret string, chatService *chat.Service, 
 	t.Helper()
 
 	app := fiber.New(fiber.Config{ErrorHandler: fiberfx.NewJSONErrorHandler(logger)})
+	// Mirror internal/server/module.go: validation.Middleware maps the
+	// decorator's validation.Errors to HTTP 400.
+	v1 := app.Group("/api/v1")
+	v1.Use(validation.Middleware)
 	alicehttp.New(
 		alice.Config{SharedSecret: secret},
 		chatService,
 		validator.New(),
 		logger,
-	).Register(app.Group("/api/v1"))
+	).Register(v1)
 
 	return app
 }
@@ -409,7 +416,8 @@ func TestWebhookRejectsMalformedJSON(t *testing.T) {
 
 	var errResp fiberfx.ErrorResponse
 	require.NoError(t, json.Unmarshal(body, &errResp))
-	assert.Contains(t, errResp.Message, "failed to parse body")
+	// validation.DecorateWithBodyEx + validation.Middleware phrasing.
+	assert.Contains(t, errResp.Message, "unexpected end of JSON input")
 	assert.Equal(t, fiber.StatusBadRequest, errResp.Code)
 }
 
@@ -429,7 +437,6 @@ func TestWebhookLLMReplyShapedForTTS(t *testing.T) {
 	assert.Equal(t, "Привет! Я Алиса. Чем могу помочь?", resp.Response.Text)
 	assert.Contains(t, resp.Response.TTS, "+")
 	assert.Contains(t, resp.Response.TTS, "sil <[200]>")
-	assert.Contains(t, resp.Response.TTS, "<[ал'иса]>")
 	assert.NotContains(t, resp.Response.TTS, "<speak")
 	assert.JSONEq(t, `"state-token"`, string(resp.SessionState))
 	assert.Equal(t, int32(1), transport.calls.Load())

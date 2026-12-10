@@ -1,4 +1,6 @@
-package chat
+// Package tts shapes plain dialog text into Yandex-specific TTS markup and
+// strips characters that would open markup by accident.
+package tts
 
 import (
 	"strings"
@@ -11,9 +13,15 @@ const (
 	MaxSentences = 3
 	maxTextBytes = 1024
 
-	pauseMarkup  = "sil <[200]>"
-	alicePhoneme = "Алиса <[ал'иса]>"
+	pauseMarkup = "sil <[200]>"
 )
+
+// Safe removes characters that would open TTS markup while keeping the
+// echoed user phrase otherwise intact.
+func Safe(text string) string {
+	text = strings.ReplaceAll(text, "<", "")
+	return strings.ReplaceAll(text, ">", "")
+}
 
 // PlainText removes markdown and generic SSML and caps the sentence count.
 func PlainText(raw string) string {
@@ -26,8 +34,8 @@ func PlainText(raw string) string {
 	return truncateUTF8(strings.TrimSpace(strings.Join(mapStrings(sentences, strings.TrimSpace), " ")), maxTextBytes)
 }
 
-// ShapeForTTS renders plain text with Yandex-specific stress, pauses and
-// phonemes. Generic SSML tags are never emitted.
+// ShapeForTTS renders plain text with Yandex-specific stress and pauses.
+// Generic SSML tags are never emitted.
 func ShapeForTTS(raw string) string {
 	plain := PlainText(raw)
 	if plain == "" {
@@ -149,9 +157,6 @@ func shapeWord(word string) string {
 	lead, core, trail := splitAffixes(word)
 	if core == "" {
 		return word
-	}
-	if strings.ToLower(core) == "алиса" {
-		return lead + alicePhoneme + trail
 	}
 
 	stressed, ok := stressForm(strings.ToLower(core))

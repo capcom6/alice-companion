@@ -1,5 +1,5 @@
-// Package alice contains the Alice Dialogs protocol DTOs and the greeting and
-// echo logic served by the HTTP webhook.
+// Package alice contains the Alice Dialogs protocol DTOs and protocol
+// response helpers.
 package alice
 
 import (
@@ -123,6 +123,29 @@ func (r *Response) Normalize() {
 		button.Title = truncateRunes(button.Title, MaxButtonTitleLength)
 		button.URL = truncateBytes(button.URL, MaxButtonURLLength)
 	}
+}
+
+// BuildResponse assembles a protocol response for a webhook request with the
+// given spoken text and TTS text. It is pure DTO assembly: version, session
+// echo, response body and Normalize, with no application decisions.
+func BuildResponse(req *WebhookRequest, text, shaped string) Response {
+	resp := Response{
+		Version: ProtocolVersion,
+		Session: ResponseSession{
+			MessageID: req.Session.MessageID,
+			SessionID: req.Session.SessionID,
+		},
+		Response: ResponseBody{
+			Text:       text,
+			TTS:        shaped,
+			EndSession: false,
+			Buttons:    nil,
+		},
+		SessionState: req.SessionState,
+	}
+	resp.Normalize()
+
+	return resp
 }
 
 func normalizeSessionState(raw json.RawMessage) json.RawMessage {
