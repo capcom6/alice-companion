@@ -116,7 +116,7 @@ func Default() Config {
 			URL:             "sqlite://data/alice-companion.db",
 			ConnMaxIdleTime: 0,
 			ConnMaxLifetime: 0,
-			MaxOpenConns:    0,
+			MaxOpenConns:    1,
 			MaxIdleConns:    0,
 		},
 

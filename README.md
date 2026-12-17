@@ -39,6 +39,7 @@
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
 - [Usage](#usage)
+  - [Cross-session memory](#cross-session-memory)
 - [Configuration](#configuration)
   - [Alice webhook URL](#alice-webhook-url)
 - [Roadmap](#roadmap)
@@ -52,12 +53,12 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-alice-companion is a Go service that answers Alice Dialogs webhooks. Each turn runs a short persona dialog: authorized sessions call an OpenAI-compatible LLM under a wall-clock deadline, replies are stripped and shaped for Yandex TTS, and any failure falls back instantly to a greeting or echo so the skill never stalls.
+alice-companion is a Go service that answers Alice Dialogs webhooks. Each turn runs a short persona dialog: authorized sessions call an OpenAI-compatible LLM under a wall-clock deadline with user facts and recent context recalled from SQLite, replies are stripped and shaped for Yandex TTS, and any failure falls back instantly to a greeting or echo so the skill never stalls.
 
 It ships with:
 
 * `POST /api/v1/alice/webhook` authenticated by a shared secret in the URL `key` parameter.
-* LLM dialog with configurable persona, bounded in-memory history, and fallback-only mode when no API key is set.
+* LLM dialog with configurable persona, short-term dialog history, persistent cross-session memory, and fallback-only mode when no API key is set.
 * SQLite persistence (pure-Go driver) with Goose migrations.
 * HTTP server on Fiber with dependency injection via Uber Fx, OpenAPI docs, and health endpoints.
 * CLI commands (`serve`, one-shot `example`).
@@ -69,8 +70,9 @@ It ships with:
 * **Alice webhook** — accepts Dialogs requests, answers with plain text plus Yandex TTS markup; anonymous and new sessions get greeting or echo only, never the LLM.
 * **LLM dialog** — OpenAI-compatible chat completions with a Russian persona prompt, per-turn deadline, and instant fallback on outage or empty completion.
 * **TTS shaping** — markdown/SSML stripped, sentence count capped, Yandex pause markup injected; raw output never opens markup by accident.
-* **Dialog memory** — bounded in-memory history (64 dialogs × 6 turns) keyed by user, not by application id.
-* **Observability** — Prometheus counters for LLM requests and fallbacks (`alice_llm_*`), structured request logs.
+* **Short-term dialog context** — bounded in-memory history (64 dialogs × 6 turns) keyed by user, not by application id.
+* **Cross-session memory** — explicit facts and bounded turn history persisted in SQLite per user; facts are recalled into the persona prompt, and `запомни` / `забудь` add or clear them. Anonymous turns store nothing.
+* **Observability** — Prometheus counters for LLM requests and fallbacks (`alice_llm_*`) and memory recall hits (`alice_memory_hits_total`), plus structured request logs.
 * **SQLite out of the box** — no external database server; migrations run on startup via Goose.
 
 ### Built With
@@ -158,6 +160,7 @@ Default server address is `127.0.0.1:3000`.
 Helpful endpoints:
 
 * Health: `GET /health`, `/health/live`, `/health/ready`, `/health/startup`.
+* Metrics: `GET /metrics`.
 * OpenAPI docs: `http://127.0.0.1:3000/api/v1/docs`.
 * Alice webhook: `POST /api/v1/alice/webhook?key=<secret>`.
 
@@ -166,6 +169,29 @@ Dialog behavior:
 * New sessions and anonymous turns get a greeting or echo fallback — no LLM call.
 * With an API key configured, authorized turns call the LLM under a per-turn wall-clock deadline; on any failure the service answers with the same instant fallback.
 * Without an API key the service boots in fallback-only mode and never calls an LLM.
+* Turns for one user are serialized, so a `забудь` cannot race a turn already in flight.
+
+### Cross-session memory
+
+Authorized turns (those with `session.user.user_id`) use SQLite memory; turns without a user id store nothing.
+
+| Utterance        | Effect                                                                                                                |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `запомни <fact>` | Stores one fact (case-insensitive trigger); answered with `Хорошо, запомню.` without calling the LLM.                 |
+| `забудь`         | Deletes all facts and turns for the user and clears in-memory dialog; answered with `Хорошо, забыла.`                 |
+| any other turn   | On a successful LLM answer, appends the user/reply pair to the bounded history, keeping the newest 24 turns per user. |
+
+Facts are keyed by user id — never by session or application id. Up to 10 most recent facts are injected into the persona system prompt, so recall works across sessions and restarts. A first-turn `запомни ...` in a new session is stored instead of triggering the greeting. The short-term in-memory history remains capped at 6 turns per dialog.
+
+Example:
+
+```sh
+curl -sS -X POST 'http://127.0.0.1:3000/api/v1/alice/webhook?key=<secret>' \
+  -H 'Content-Type: application/json' \
+  -d '{"session":{"message_id":11,"session_id":"s-11","user":{"user_id":"user-1"},"new":false},"request":{"command":"запомни меня зовут Аня","type":"SimpleUtterance"},"version":"1.0"}'
+```
+
+The ordered scenarios in [`requests.http`](requests.http) exercise remember, recall, forget, and the `alice_memory_hits_total` counter.
 
 Quality checks:
 
@@ -210,6 +236,7 @@ The Alice Dialogs webhook is `POST /api/v1/alice/webhook?key=<secret>`, where `<
 - [x] Database module integration (SQLite via Bun + Goose migrations)
 - [x] Alice webhook with shared-secret auth
 - [x] LLM dialog with persona and fallback
+- [x] Cross-session memory (SQLite facts and bounded turn history)
 - [ ] Auth middleware and RBAC
 - [ ] CI release pipeline hardening
 

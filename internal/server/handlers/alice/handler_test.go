@@ -15,22 +15,31 @@ import (
 
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
+	"github.com/capcom6/alice-companion/internal/db/migrations"
 	"github.com/capcom6/alice-companion/internal/llm"
+	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server/auth"
 	alicehttp "github.com/capcom6/alice-companion/internal/server/handlers/alice"
 	"github.com/go-core-fx/fiberfx"
 	"github.com/go-core-fx/fiberfx/validation"
+	"github.com/go-core-fx/goosefx"
+	"github.com/go-core-fx/sqlfx"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/pressly/goose/v3/database"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/sqlitedialect"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+
+	_ "modernc.org/sqlite" // required: registers the pure-Go "sqlite" database/sql driver
 )
 
 const testSecret = "test-secret"
@@ -83,6 +92,31 @@ func (tr *fakeCompletionTransport) RoundTrip(req *http.Request) (*http.Response,
 	}, nil
 }
 
+// newMemoryService builds a memory service over a migrated in-memory SQLite
+// database through the same sqlfx path as production.
+func newMemoryService(t *testing.T) *memory.Service {
+	t.Helper()
+
+	sqlDB, err := sqlfx.New(sqlfx.Config{
+		URL:             "sqlite://:memory:",
+		ConnMaxIdleTime: 0,
+		ConnMaxLifetime: 0,
+		MaxOpenConns:    1,
+		MaxIdleConns:    1,
+	})
+	require.NoError(t, err)
+
+	provider, err := goosefx.NewProvider(sqlDB, goosefx.Storage(migrations.FS), database.DialectSQLite3)
+	require.NoError(t, err)
+	_, err = provider.Up(context.Background())
+	require.NoError(t, err)
+
+	bunDB := bun.NewDB(sqlDB, sqlitedialect.New())
+	t.Cleanup(func() { _ = bunDB.Close() })
+
+	return memory.New(memory.NewRepository(bunDB), memory.NewMetricsWith(prometheus.NewRegistry()))
+}
+
 func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm.Metrics) {
 	t.Helper()
 
@@ -102,6 +136,7 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm
 		llm.NewClient(config, sdk, metrics, zap.NewNop()),
 		metrics,
 		chat.NewDialogStore(),
+		newMemoryService(t),
 		zap.NewNop(),
 	)
 
