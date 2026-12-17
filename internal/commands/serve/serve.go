@@ -10,6 +10,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/db"
 	"github.com/capcom6/alice-companion/internal/example"
 	"github.com/capcom6/alice-companion/internal/llm"
+	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server"
 	"github.com/go-core-fx/bunfx"
 	"github.com/go-core-fx/cachefx"
@@ -94,6 +95,7 @@ func options(version healthfx.Version) []fx.Option {
 		fx.Supply(version),
 		example.Module(true),
 		llm.Module(),
+		memory.Module(),
 		chat.Module(),
 
 		fx.Invoke(func(lc fx.Lifecycle, logger *zap.Logger) {
