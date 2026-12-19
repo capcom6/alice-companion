@@ -76,3 +76,10 @@ func TestChatConfigDefaults(t *testing.T) {
 	assert.Equal(t, "Алиса", cfg.Chat.Name)
 	assert.Empty(t, cfg.Chat.Prompt)
 }
+
+func TestDatabaseMaxOpenConnsDefaultsToOne(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	assert.Equal(t, 1, cfg.Database.MaxOpenConns)
+}

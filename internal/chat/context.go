@@ -74,3 +74,23 @@ func (d *DialogStore) Append(key, user, assistant string) {
 	}
 	d.entries[key] = history
 }
+
+// ClearUser removes the dialog history stored for a user. Authorized dialogs
+// are indexed under the single user-wide key from DialogKey (the session id
+// only ever names anonymous keys), so one key removal is the user-wide clear
+// that matches memory.Forget semantics.
+func (d *DialogStore) ClearUser(userID string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	key := DialogKey(userID, "")
+	delete(d.entries, key)
+
+	order := make([]string, 0, len(d.order))
+	for _, entry := range d.order {
+		if entry != key {
+			order = append(order, entry)
+		}
+	}
+	d.order = order
+}
