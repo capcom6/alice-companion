@@ -3,6 +3,7 @@ package alice_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/db/migrations"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server/auth"
@@ -26,11 +28,8 @@ import (
 	"github.com/go-core-fx/sqlfx"
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 	"github.com/pressly/goose/v3/database"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -50,19 +49,18 @@ const completionPayloadFmt = `{"id":"x","object":"chat.completion","created":0,"
 	`"choices":[{"index":0,"message":{"role":"assistant","content":%q},` +
 	`"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
-func newSDK(config llm.Config, httpClient *http.Client) *openai.Client {
-	sdk := openai.NewClient(
-		option.WithAPIKey(config.APIKey),
-		option.WithBaseURL(config.BaseURL),
-		option.WithHTTPClient(httpClient),
-	)
+// unexpectedIOTTransport fails any platform call: these route tests never
+// exercise the IoT join.
+type unexpectedIOTTransport struct{}
 
-	return &sdk
+func (unexpectedIOTTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected iot call")
 }
 
 type fakeCompletionTransport struct {
 	answer string
 	status int
+	block  bool
 	calls  atomic.Int32
 }
 
@@ -74,8 +72,21 @@ func newOutageTransport() *fakeCompletionTransport {
 	return &fakeCompletionTransport{status: http.StatusInternalServerError}
 }
 
+// newBlockingCompletionTransport hangs every completion until the request
+// context ends, so the deadline chain - not an instant failure - is what
+// produces the fallback.
+func newBlockingCompletionTransport() *fakeCompletionTransport {
+	return &fakeCompletionTransport{status: http.StatusOK, block: true}
+}
+
 func (tr *fakeCompletionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	tr.calls.Add(1)
+
+	if tr.block {
+		<-req.Context().Done()
+
+		return nil, req.Context().Err()
+	}
 
 	payload := fmt.Sprintf(completionPayloadFmt, tr.answer)
 	status := tr.status
@@ -90,6 +101,28 @@ func (tr *fakeCompletionTransport) RoundTrip(req *http.Request) (*http.Response,
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Request:    req,
 	}, nil
+}
+
+// counterValue reads one counter's value from a registry by exact metric
+// name. The llm request counter lives inside the llm service, so these route
+// tests observe it through the registry the service was built with.
+func counterValue(t *testing.T, gatherer prometheus.Gatherer, name string) float64 {
+	t.Helper()
+
+	families, err := gatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		metrics := family.GetMetric()
+		require.Len(t, metrics, 1, name)
+		require.NotNil(t, metrics[0].GetCounter(), name)
+
+		return metrics[0].GetCounter().GetValue()
+	}
+
+	return 0
 }
 
 // newMemoryService builds a memory service over a migrated in-memory SQLite
@@ -117,10 +150,10 @@ func newMemoryService(t *testing.T) *memory.Service {
 	return memory.New(memory.NewRepository(bunDB), memory.NewMetricsWith(prometheus.NewRegistry()))
 }
 
-func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm.Metrics) {
+func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *prometheus.Registry) {
 	t.Helper()
 
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	reg := prometheus.NewRegistry()
 	config := llm.Config{
 		BaseURL:   "http://llm.test/v1",
 		Model:     "test-model",
@@ -128,22 +161,29 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *llm
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, &http.Client{Transport: transport})
-	require.NotNil(t, sdk)
+	llmService := llm.NewServiceWithRegisterer(reg, config, &http.Client{Transport: transport}, zap.NewNop())
 
-	svc := chat.New(
-		chat.Config{Deadline: testChatDeadline, Name: "Алиса", Prompt: ""},
-		llm.NewClient(config, sdk, metrics, zap.NewNop()),
-		metrics,
-		chat.NewDialogStore(),
-		newMemoryService(t),
+	iotService := iot.NewServiceWithRegisterer(
+		reg,
+		iot.Config{Token: "", Timeout: time.Second},
+		&http.Client{Transport: unexpectedIOTTransport{}},
 		zap.NewNop(),
 	)
 
-	return svc, metrics
+	svc := chat.New(
+		chat.Config{Deadline: testChatDeadline, Name: "Алиса", Prompt: "", AllowedUserIDs: ""},
+		llmService,
+		chat.NewMetricsWith(reg),
+		chat.NewDialogStore(),
+		newMemoryService(t),
+		iotService,
+		zap.NewNop(),
+	)
+
+	return svc, reg
 }
 
-func newOutageChat(t *testing.T) (*chat.Service, *llm.Metrics) {
+func newOutageChat(t *testing.T) (*chat.Service, *prometheus.Registry) {
 	t.Helper()
 
 	return newRealChat(t, newOutageTransport())
@@ -460,7 +500,7 @@ func TestWebhookLLMReplyShapedForTTS(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeCompletionTransport("Привет! Я Алиса. Чем могу помочь?")
-	chatService, metrics := newRealChat(t, transport)
+	chatService, reg := newRealChat(t, transport)
 	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
 
 	req := repeatRequest("привет")
@@ -475,14 +515,14 @@ func TestWebhookLLMReplyShapedForTTS(t *testing.T) {
 	assert.NotContains(t, resp.Response.TTS, "<speak")
 	assert.JSONEq(t, `"state-token"`, string(resp.SessionState))
 	assert.Equal(t, int32(1), transport.calls.Load())
-	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
-	assert.Zero(t, testutil.ToFloat64(metrics.Fallbacks))
+	assert.InDelta(t, 1.0, counterValue(t, reg, "alice_llm_requests_total"), 0.001)
+	assert.Zero(t, counterValue(t, reg, "alice_llm_fallback_total"))
 }
 
 func TestWebhookForcedOutageFallbackInsideDeadline(t *testing.T) {
 	t.Parallel()
 
-	chatService, metrics := newOutageChat(t)
+	chatService, reg := newOutageChat(t)
 	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
 
 	started := time.Now()
@@ -494,14 +534,41 @@ func TestWebhookForcedOutageFallbackInsideDeadline(t *testing.T) {
 	assert.Equal(t, "Вы сказали: open the door", resp.Response.Text)
 	assert.Equal(t, "Вы сказали: open the door", resp.Response.TTS)
 	assert.Less(t, elapsed, 4500*time.Millisecond)
-	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
+	assert.InDelta(t, 1.0, counterValue(t, reg, "alice_llm_fallback_total"), 0.001)
+}
+
+// TestWebhookSlowUpstreamCutsOffBeforeCutoff is the gate-w2 deferred D10
+// sleep-stub route test: a hanging LLM upstream through the real route must
+// be cut off by the chat.Reply deadline chain and answer with the instant
+// fallback well under the 4.5 s Alice cutoff (an instant-failing stub cannot
+// prove this).
+func TestWebhookSlowUpstreamCutsOffBeforeCutoff(t *testing.T) {
+	t.Parallel()
+
+	transport := newBlockingCompletionTransport()
+	chatService, reg := newRealChat(t, transport)
+	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
+
+	started := time.Now()
+	status, body := doPost(t, app, testSecret, marshalRequest(t, repeatRequest("open the door")))
+	elapsed := time.Since(started)
+	require.Equal(t, fiber.StatusOK, status)
+
+	resp := decodeResponse(t, body)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.Text)
+	assert.Equal(t, "Вы сказали: open the door", resp.Response.TTS)
+	assert.Greater(t, elapsed, time.Second,
+		"the stub must actually hang until the deadline cuts it off")
+	assert.Less(t, elapsed, 4500*time.Millisecond,
+		"the route must answer under the 4.5 s Alice cutoff")
+	assert.InDelta(t, 1.0, counterValue(t, reg, "alice_llm_fallback_total"), 0.001)
 }
 
 func TestWebhookAnonymousNeverCallsLLM(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeCompletionTransport("must not be used")
-	chatService, metrics := newRealChat(t, transport)
+	chatService, reg := newRealChat(t, transport)
 	app := newTestAppWithChat(t, testSecret, chatService, zap.NewNop())
 
 	req := repeatRequest("hello there")
@@ -512,7 +579,7 @@ func TestWebhookAnonymousNeverCallsLLM(t *testing.T) {
 	resp := decodeResponse(t, body)
 	assert.Equal(t, "Вы сказали: hello there", resp.Response.Text)
 	assert.Zero(t, transport.calls.Load())
-	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
+	assert.Zero(t, counterValue(t, reg, "alice_llm_requests_total"))
 }
 
 func TestWebhookSessionStateEchoIsBounded(t *testing.T) {

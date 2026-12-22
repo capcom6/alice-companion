@@ -10,10 +10,10 @@ const (
 	metricsSubsystem = "llm"
 )
 
-// Metrics holds the LLM request and fallback counters.
+// Metrics holds the LLM request counter. The fallback counter moved to the
+// chat module (owner rule D12); alice_llm_requests_total stays here.
 type Metrics struct {
-	Requests  prometheus.Counter
-	Fallbacks prometheus.Counter
+	Requests prometheus.Counter
 }
 
 // NewMetrics registers the LLM counters with the default registerer.
@@ -32,21 +32,10 @@ func NewMetricsWith(reg prometheus.Registerer) *Metrics {
 			Name:      "requests_total",
 			Help:      "Number of LLM completion attempts",
 		}),
-		Fallbacks: factory.NewCounter(prometheus.CounterOpts{
-			Namespace: metricsNamespace,
-			Subsystem: metricsSubsystem,
-			Name:      "fallback_total",
-			Help:      "Number of answers served by the instant fallback",
-		}),
 	}
 }
 
 // IncRequest records one completion attempt.
 func (m *Metrics) IncRequest() {
 	m.Requests.Inc()
-}
-
-// IncFallback records one instant fallback answer.
-func (m *Metrics) IncFallback() {
-	m.Fallbacks.Inc()
 }

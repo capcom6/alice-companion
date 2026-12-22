@@ -178,13 +178,15 @@ func TestClientHonorsTimeout(t *testing.T) {
 	assert.Less(t, elapsed, time.Second)
 }
 
-func TestMetricsExposeTaskCounters(t *testing.T) {
+// TestMetricsExposeRequestCounter pins the module-owned request counter. The
+// fallback counter moved to the chat module (owner rule D12) and is asserted
+// there under its unchanged FQName.
+func TestMetricsExposeRequestCounter(t *testing.T) {
 	t.Parallel()
 
 	reg := prometheus.NewRegistry()
 	metrics := llm.NewMetricsWith(reg)
 	metrics.IncRequest()
-	metrics.IncFallback()
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
@@ -194,5 +196,6 @@ func TestMetricsExposeTaskCounters(t *testing.T) {
 		names = append(names, family.GetName())
 	}
 	assert.Contains(t, names, "alice_llm_requests_total")
-	assert.Contains(t, names, "alice_llm_fallback_total")
+	assert.NotContains(t, names, "alice_llm_fallback_total",
+		"the fallback counter must no longer be registered by the llm module")
 }

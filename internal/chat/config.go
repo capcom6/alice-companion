@@ -2,11 +2,15 @@ package chat
 
 import "time"
 
-// Config holds the chat pipeline timing and persona settings.
+// Config holds the chat pipeline timing, persona and IoT tool guard settings.
 type Config struct {
 	Deadline time.Duration
 	Name     string
 	Prompt   string
+	// AllowedUserIDs is a comma-separated list of privileged user identities
+	// allowed to reach the IoT tool path. Empty fails closed: IoT tools stay
+	// disabled for everyone while greeting, echo and chat keep working.
+	AllowedUserIDs string
 }
 
 // requestDeadline is the outer per-request guard, leaving margin under the

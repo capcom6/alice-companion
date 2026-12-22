@@ -4,6 +4,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/go-core-fx/cachefx"
 	"github.com/go-core-fx/fiberfx"
@@ -77,11 +78,18 @@ func Module() fx.Option {
 				MaxTokens: cfg.LLM.MaxTokens,
 			}
 		}),
+		fx.Provide(func(cfg Config) iot.Config {
+			return iot.Config{
+				Token:   cfg.IOT.Token,
+				Timeout: cfg.IOT.Timeout,
+			}
+		}),
 		fx.Provide(func(cfg Config) chat.Config {
 			return chat.Config{
-				Deadline: cfg.Chat.Deadline,
-				Name:     cfg.Chat.Name,
-				Prompt:   cfg.Chat.Prompt,
+				Deadline:       cfg.Chat.Deadline,
+				Name:           cfg.Chat.Name,
+				Prompt:         cfg.Chat.Prompt,
+				AllowedUserIDs: cfg.Alice.AllowedUserIDs,
 			}
 		}),
 		fx.Provide(func(cfg Config) example.Config {

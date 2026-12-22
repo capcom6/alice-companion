@@ -9,6 +9,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/config"
 	"github.com/capcom6/alice-companion/internal/db"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server"
@@ -97,6 +98,7 @@ func options(version healthfx.Version) []fx.Option {
 		llm.Module(),
 		memory.Module(),
 		chat.Module(),
+		iot.Module(),
 
 		fx.Invoke(func(lc fx.Lifecycle, logger *zap.Logger) {
 			lc.Append(fx.Hook{

@@ -10,8 +10,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// newOpenAIClient provides the SDK client from the injected config and HTTP client.
-// An empty API key yields a nil client so the app boots in fallback-only mode.
+// newOpenAIClient builds the SDK client from the injected config and HTTP
+// client. An empty API key yields a nil client so the app boots in
+// fallback-only mode.
 func newOpenAIClient(config Config, httpClient *http.Client, logger *zap.Logger) *openai.Client {
 	if config.APIKey == "" {
 		logger.Info("LLM disabled: no API key configured")
@@ -33,13 +34,13 @@ func newOpenAIClient(config Config, httpClient *http.Client, logger *zap.Logger)
 	return client
 }
 
-// Module wires the concrete LLM client and its counters for direct consumption.
+// Module wires the completion service: only *Service is resolvable across
+// modules; the SDK client and counters are built inside NewService (owner
+// rule D12).
 func Module() fx.Option {
 	return fx.Module(
 		"llm",
 		logger.WithNamedLogger("llm"),
-		fx.Provide(NewMetrics),
-		fx.Provide(newOpenAIClient, fx.Private),
-		fx.Provide(NewClient),
+		fx.Provide(NewService),
 	)
 }

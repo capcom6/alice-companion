@@ -7,6 +7,7 @@ import (
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/shared"
 	"go.uber.org/zap"
 )
 
@@ -27,12 +28,34 @@ func NewClient(config Config, client *openai.Client, metrics *Metrics, logger *z
 	return &Client{client: client, config: config, metrics: metrics, logger: logger}
 }
 
-// Complete requests one chat completion under the configured wall-clock timeout.
+// Complete requests one chat completion without tools under the configured
+// wall-clock timeout.
 func (c *Client) Complete(ctx context.Context, messages []Message) (string, error) {
+	completion, err := c.CompleteWithTools(ctx, messages, nil)
+	if err != nil {
+		return "", err
+	}
+
+	if strings.TrimSpace(completion.Content) == "" {
+		return "", fmt.Errorf("completion unavailable: %w", ErrUnavailable)
+	}
+
+	return completion.Content, nil
+}
+
+// CompleteWithTools requests one chat completion offering the given function
+// tools under the configured wall-clock timeout. The result carries plain
+// text, model-requested tool calls, or both; an answer with neither is
+// unavailable.
+func (c *Client) CompleteWithTools(
+	ctx context.Context,
+	messages []Message,
+	tools []Tool,
+) (Completion, error) {
 	c.metrics.IncRequest()
 
 	if c.client == nil {
-		return "", fmt.Errorf("completion unavailable: %w", ErrUnavailable)
+		return Completion{}, fmt.Errorf("completion unavailable: %w", ErrUnavailable)
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, c.config.Timeout)
@@ -43,17 +66,29 @@ func (c *Client) Complete(ctx context.Context, messages []Message) (string, erro
 		Model:               c.config.Model,
 		MaxCompletionTokens: param.NewOpt(int64(c.config.MaxTokens)),
 	}
+	if len(tools) > 0 {
+		params.Tools = toTools(tools)
+	}
 
 	completion, err := c.client.Chat.Completions.New(callCtx, params)
 	// A 200 with a JSON null body decodes to a nil completion and no error.
-	if err != nil || completion == nil ||
-		len(completion.Choices) == 0 || strings.TrimSpace(completion.Choices[0].Message.Content) == "" {
+	if err != nil || completion == nil || len(completion.Choices) == 0 {
 		c.logger.Debug("LLM completion failed", zap.String("error", c.errorText(err)))
 
-		return "", fmt.Errorf("completion unavailable: %w", ErrUnavailable)
+		return Completion{}, fmt.Errorf("completion unavailable: %w", ErrUnavailable)
 	}
 
-	return completion.Choices[0].Message.Content, nil
+	result := Completion{
+		Content:   completion.Choices[0].Message.Content,
+		ToolCalls: toToolCalls(completion.Choices[0].Message.ToolCalls),
+	}
+	if result.Content == "" && len(result.ToolCalls) == 0 {
+		c.logger.Debug("LLM completion failed", zap.String("error", c.errorText(err)))
+
+		return Completion{}, fmt.Errorf("completion unavailable: %w", ErrUnavailable)
+	}
+
+	return result, nil
 }
 
 func (c *Client) errorText(err error) string {
@@ -76,6 +111,39 @@ func toMessages(messages []Message) []openai.ChatCompletionMessageParamUnion {
 		default:
 			out = append(out, openai.UserMessage(message.Content))
 		}
+	}
+
+	return out
+}
+
+func toTools(tools []Tool) []openai.ChatCompletionToolUnionParam {
+	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
+
+	for _, tool := range tools {
+		out = append(out, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name:        tool.Name,
+			Description: param.NewOpt(tool.Description),
+			Parameters:  shared.FunctionParameters(tool.Parameters),
+			Strict:      param.NewOpt(false),
+		}))
+	}
+
+	return out
+}
+
+func toToolCalls(calls []openai.ChatCompletionMessageToolCallUnion) []ToolCall {
+	out := make([]ToolCall, 0, len(calls))
+
+	for _, call := range calls {
+		if call.Function.Name == "" {
+			continue
+		}
+
+		out = append(out, ToolCall{
+			ID:        call.ID,
+			Name:      call.Function.Name,
+			Arguments: call.Function.Arguments,
+		})
 	}
 
 	return out

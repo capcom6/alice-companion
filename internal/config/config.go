@@ -56,7 +56,8 @@ type exampleConfig struct {
 }
 
 type aliceConfig struct {
-	SharedSecret string `koanf:"shared_secret"`
+	SharedSecret   string `koanf:"shared_secret"`
+	AllowedUserIDs string `koanf:"allowed_user_ids"`
 }
 
 type llmConfig struct {
@@ -65,6 +66,11 @@ type llmConfig struct {
 	APIKey    string        `koanf:"api_key"`
 	Timeout   time.Duration `koanf:"timeout"`
 	MaxTokens int           `koanf:"max_tokens"`
+}
+
+type iotConfig struct {
+	Token   string        `koanf:"token"`
+	Timeout time.Duration `koanf:"timeout"`
 }
 
 type chatConfig struct {
@@ -81,6 +87,7 @@ type Config struct {
 
 	Alice aliceConfig `koanf:"alice"`
 	LLM   llmConfig   `koanf:"llm"`
+	IOT   iotConfig   `koanf:"iot"`
 	Chat  chatConfig  `koanf:"chat"`
 
 	Example exampleConfig `koanf:"example"`
@@ -126,7 +133,8 @@ func Default() Config {
 		},
 
 		Alice: aliceConfig{
-			SharedSecret: "",
+			SharedSecret:   "",
+			AllowedUserIDs: "",
 		},
 
 		LLM: llmConfig{
@@ -135,6 +143,11 @@ func Default() Config {
 			APIKey:    "",
 			Timeout:   2500 * time.Millisecond,
 			MaxTokens: 160,
+		},
+
+		IOT: iotConfig{
+			Token:   "",
+			Timeout: 750 * time.Millisecond,
 		},
 
 		Chat: chatConfig{

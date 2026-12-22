@@ -55,6 +55,41 @@ func TestLLMConfigDefaults(t *testing.T) {
 	assert.Positive(t, cfg.LLM.MaxTokens)
 }
 
+func TestIOTConfigFromEnv(t *testing.T) {
+	t.Setenv("IOT__TOKEN", "y0-env-token")
+	t.Setenv("IOT__TIMEOUT", "900ms")
+
+	cfg, err := config.New()
+	require.NoError(t, err)
+
+	assert.Equal(t, "y0-env-token", cfg.IOT.Token)
+	assert.Equal(t, 900*time.Millisecond, cfg.IOT.Timeout)
+}
+
+func TestIOTConfigDefaults(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	assert.Empty(t, cfg.IOT.Token)
+	assert.Equal(t, 750*time.Millisecond, cfg.IOT.Timeout)
+}
+
+func TestAllowedUserIDsFromEnv(t *testing.T) {
+	t.Setenv("ALICE__ALLOWED_USER_IDS", "user-a, user-b")
+
+	cfg, err := config.New()
+	require.NoError(t, err)
+
+	assert.Equal(t, "user-a, user-b", cfg.Alice.AllowedUserIDs)
+}
+
+func TestAllowedUserIDsDefaultsToEmpty(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Default()
+	assert.Empty(t, cfg.Alice.AllowedUserIDs)
+}
+
 func TestChatConfigFromEnv(t *testing.T) {
 	t.Setenv("CHAT__DEADLINE", "2500ms")
 	t.Setenv("CHAT__NAME", "Бот")

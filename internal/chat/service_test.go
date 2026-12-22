@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,13 +16,12 @@ import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/db/migrations"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/tts"
 	"github.com/go-core-fx/goosefx"
 	"github.com/go-core-fx/sqlfx"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 	"github.com/pressly/goose/v3/database"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -55,14 +55,26 @@ func countSentences(s string) int {
 	return count
 }
 
-func newSDK(config llm.Config, httpClient *http.Client) *openai.Client {
-	sdk := openai.NewClient(
-		option.WithAPIKey(config.APIKey),
-		option.WithBaseURL(config.BaseURL),
-		option.WithHTTPClient(httpClient),
-	)
+// counterValue reads one counter's value from a registry by exact metric
+// name. The llm and iot request counters live inside their modules' services,
+// so tests observe them through the registry the services were built with.
+func counterValue(t *testing.T, gatherer prometheus.Gatherer, name string) float64 {
+	t.Helper()
 
-	return &sdk
+	families, err := gatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		metrics := family.GetMetric()
+		require.Len(t, metrics, 1, name)
+		require.NotNil(t, metrics[0].GetCounter(), name)
+
+		return metrics[0].GetCounter().GetValue()
+	}
+
+	return 0
 }
 
 type promptTurn struct {
@@ -71,10 +83,11 @@ type promptTurn struct {
 }
 
 type promptBody struct {
-	Messages []promptTurn `json:"messages"`
+	Messages []promptTurn     `json:"messages"`
+	Tools    []map[string]any `json:"tools"`
 }
 
-// fakeLLMTransport is a controllable HTTP transport for the real llm.Client.
+// fakeLLMTransport is a controllable HTTP transport for the real llm.Service.
 type fakeLLMTransport struct {
 	mu      sync.Mutex
 	answer  string
@@ -82,10 +95,19 @@ type fakeLLMTransport struct {
 	block   bool
 	calls   int
 	prompts [][]promptTurn
+	tools   [][]map[string]any
+	// payloads, when set, are served verbatim in order (the last one repeats)
+	// so a test can script tool-call completions.
+	payloads []string
 }
 
 func newFakeLLMTransport(answer string) *fakeLLMTransport {
 	return &fakeLLMTransport{answer: answer, status: http.StatusOK}
+}
+
+// newScriptedTransport serves the given raw completion payloads in order.
+func newScriptedTransport(payloads ...string) *fakeLLMTransport {
+	return &fakeLLMTransport{status: http.StatusOK, payloads: payloads}
 }
 
 func newOutageTransport() *fakeLLMTransport {
@@ -105,10 +127,19 @@ func (tr *fakeLLMTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			var parsed promptBody
 			if jsonErr := json.Unmarshal(body, &parsed); jsonErr == nil {
 				tr.prompts = append(tr.prompts, parsed.Messages)
+				tr.tools = append(tr.tools, parsed.Tools)
 			}
 		}
 	}
 	answer, status, block := tr.answer, tr.status, tr.block
+	payload := ""
+	if len(tr.payloads) > 0 {
+		index := tr.calls - 1
+		if index >= len(tr.payloads) {
+			index = len(tr.payloads) - 1
+		}
+		payload = tr.payloads[index]
+	}
 	tr.mu.Unlock()
 
 	if block {
@@ -117,7 +148,9 @@ func (tr *fakeLLMTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return nil, req.Context().Err()
 	}
 
-	payload := fmt.Sprintf(completionPayloadFmt, answer)
+	if payload == "" {
+		payload = fmt.Sprintf(completionPayloadFmt, answer)
+	}
 	if status != http.StatusOK {
 		payload = `{"error":{"message":"upstream outage"}}`
 	}
@@ -175,6 +208,17 @@ func (tr *fakeLLMTransport) state() (int, [][]promptTurn) {
 	return tr.calls, prompts
 }
 
+// toolsState returns the tools parameter captured on every completion request.
+func (tr *fakeLLMTransport) toolsState() [][]map[string]any {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+
+	out := make([][]map[string]any, len(tr.tools))
+	copy(out, tr.tools)
+
+	return out
+}
+
 func testChatConfig(deadline time.Duration) chat.Config {
 	return chat.Config{
 		Deadline: deadline,
@@ -183,15 +227,25 @@ func testChatConfig(deadline time.Duration) chat.Config {
 	}
 }
 
-// testHarness bundles one chat service with its LLM and memory collaborators
-// over a migrated in-memory SQLite database.
+// testHarness bundles one chat service with its LLM, IoT and memory
+// collaborators over a migrated in-memory SQLite database. All module
+// counters register on one registry so tests can read them by FQName.
 type testHarness struct {
 	service    *chat.Service
-	llmMetrics *llm.Metrics
+	metrics    *chat.Metrics
+	reg        *prometheus.Registry
 	memService *memory.Service
 	memMetrics *memory.Metrics
 	db         *bun.DB
 	dialogs    *chat.DialogStore
+}
+
+// unexpectedIOTTransport fails any platform call: non-IoT tests must never
+// reach the adapter.
+type unexpectedIOTTransport struct{}
+
+func (unexpectedIOTTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unexpected iot call")
 }
 
 // openMigratedDB opens an in-memory SQLite database through the same sqlfx
@@ -224,33 +278,42 @@ func openMigratedDB(t *testing.T) *bun.DB {
 func newHarnessOn(t *testing.T, bunDB *bun.DB, transport http.RoundTripper, cfg chat.Config) *testHarness {
 	t.Helper()
 
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
-	config := llm.Config{
+	reg := prometheus.NewRegistry()
+	llmCfg := llm.Config{
 		BaseURL:   "http://llm.test/v1",
 		Model:     "test-model",
 		APIKey:    "sk-test-key",
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, &http.Client{Transport: transport})
-	require.NotNil(t, sdk)
+	llmService := llm.NewServiceWithRegisterer(reg, llmCfg, &http.Client{Transport: transport}, zap.NewNop())
 
-	memMetrics := memory.NewMetricsWith(prometheus.NewRegistry())
+	memMetrics := memory.NewMetricsWith(reg)
 	memService := memory.New(memory.NewRepository(bunDB), memMetrics)
 	dialogs := chat.NewDialogStore()
 
+	iotService := iot.NewServiceWithRegisterer(
+		reg,
+		iot.Config{Token: "", Timeout: time.Second},
+		&http.Client{Transport: unexpectedIOTTransport{}},
+		zap.NewNop(),
+	)
+	chatMetrics := chat.NewMetricsWith(reg)
+
 	svc := chat.New(
 		cfg,
-		llm.NewClient(config, sdk, metrics, zap.NewNop()),
-		metrics,
+		llmService,
+		chatMetrics,
 		dialogs,
 		memService,
+		iotService,
 		zap.NewNop(),
 	)
 
 	return &testHarness{
 		service:    svc,
-		llmMetrics: metrics,
+		metrics:    chatMetrics,
+		reg:        reg,
 		memService: memService,
 		memMetrics: memMetrics,
 		db:         bunDB,
@@ -268,12 +331,10 @@ func newService(
 	t *testing.T,
 	transport http.RoundTripper,
 	cfg chat.Config,
-) (*chat.Service, *llm.Metrics) {
+) *testHarness {
 	t.Helper()
 
-	harness := newHarness(t, transport, cfg)
-
-	return harness.service, harness.llmMetrics
+	return newHarness(t, transport, cfg)
 }
 
 func authorizedTurn(utterance string) alice.WebhookRequest {
@@ -324,10 +385,10 @@ func TestServicePersonaProbeTable(t *testing.T) {
 
 	for _, probe := range personaProbes {
 		transport := newFakeLLMTransport(probe.canned)
-		svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
+		harness := newService(t, transport, testChatConfig(testServiceDeadline))
 		req := authorizedTurn(probe.utterance)
 
-		resp := svc.Reply(context.Background(), &req)
+		resp := harness.service.Reply(context.Background(), &req)
 		text, shaped := resp.Response.Text, resp.Response.TTS
 
 		require.NotEmpty(t, text, probe.name)
@@ -337,8 +398,8 @@ func TestServicePersonaProbeTable(t *testing.T) {
 		for _, markup := range probe.wantMarkup {
 			assert.Contains(t, shaped, markup, probe.name)
 		}
-		assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001, probe.name)
-		assert.Zero(t, testutil.ToFloat64(metrics.Fallbacks), probe.name)
+		assert.InDelta(t, 1.0, counterValue(t, harness.reg, "alice_llm_requests_total"), 0.001, probe.name)
+		assert.Zero(t, testutil.ToFloat64(harness.metrics.Fallbacks), probe.name)
 
 		_, prompts := transport.state()
 		require.NotEmpty(t, prompts, probe.name)
@@ -346,7 +407,9 @@ func TestServicePersonaProbeTable(t *testing.T) {
 		assert.Equal(t, "system", prompts[0][0].Role, probe.name)
 		assert.Contains(t, prompts[0][0].Content, "Алиса", probe.name)
 		assert.Contains(t, prompts[0][0].Content, "коротко", probe.name)
-		assert.Equal(t, probe.utterance, prompts[0][len(prompts[0])-1].Content, probe.name)
+		last := prompts[0][len(prompts[0])-1]
+		assert.Equal(t, "user", last.Role, probe.name)
+		assert.Contains(t, last.Content, probe.utterance, probe.name)
 	}
 }
 
@@ -359,10 +422,10 @@ func TestServiceDefaultPersonaIsByteIdentical(t *testing.T) {
 		"Если не знаешь ответ, честно скажи об этом."
 
 	transport := newFakeLLMTransport("Коротко.")
-	svc, _ := newService(t, transport, testChatConfig(testServiceDeadline))
+	harness := newService(t, transport, testChatConfig(testServiceDeadline))
 	req := authorizedTurn("привет")
 
-	_ = svc.Reply(context.Background(), &req)
+	_ = harness.service.Reply(context.Background(), &req)
 
 	_, prompts := transport.state()
 	require.NotEmpty(t, prompts)
@@ -376,10 +439,10 @@ func TestServicePersonaPromptOverride(t *testing.T) {
 	transport := newFakeLLMTransport("Коротко.")
 	cfg := testChatConfig(testServiceDeadline)
 	cfg.Prompt = "Только свой системный текст."
-	svc, _ := newService(t, transport, cfg)
+	harness := newService(t, transport, cfg)
 	req := authorizedTurn("привет")
 
-	_ = svc.Reply(context.Background(), &req)
+	_ = harness.service.Reply(context.Background(), &req)
 
 	_, prompts := transport.state()
 	require.NotEmpty(t, prompts)
@@ -392,74 +455,74 @@ func TestServiceNewSessionGreetsWithoutLLM(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("must not be used")
-	svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
+	harness := newService(t, transport, testChatConfig(testServiceDeadline))
 	req := authorizedTurn("привет")
 	req.Session.New = true
 
-	resp := svc.Reply(context.Background(), &req)
+	resp := harness.service.Reply(context.Background(), &req)
 
 	assert.Contains(t, resp.Response.Text, "Здравствуйте")
 	assert.NotContains(t, resp.Response.TTS, "<")
 	calls, _ := transport.state()
 	assert.Zero(t, calls)
-	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
+	assert.Zero(t, counterValue(t, harness.reg, "alice_llm_requests_total"))
 }
 
 func TestServiceFallbackOnLLMError(t *testing.T) {
 	t.Parallel()
 
-	svc, metrics := newService(t, newOutageTransport(), testChatConfig(50*time.Millisecond))
+	harness := newService(t, newOutageTransport(), testChatConfig(50*time.Millisecond))
 	req := authorizedTurn("open the door")
 
-	resp := svc.Reply(context.Background(), &req)
+	resp := harness.service.Reply(context.Background(), &req)
 
 	assert.Equal(t, "Вы сказали: open the door", resp.Response.Text)
 	assert.Equal(t, "Вы сказали: open the door", resp.Response.TTS)
-	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
-	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
+	assert.InDelta(t, 1.0, testutil.ToFloat64(harness.metrics.Fallbacks), 0.001)
+	assert.InDelta(t, 1.0, counterValue(t, harness.reg, "alice_llm_requests_total"), 0.001)
 }
 
 func TestServiceFallbackOnDeadline(t *testing.T) {
 	t.Parallel()
 
-	svc, metrics := newService(t, newBlockingTransport(), testChatConfig(20*time.Millisecond))
+	harness := newService(t, newBlockingTransport(), testChatConfig(20*time.Millisecond))
 	req := authorizedTurn("are you there")
 
 	started := time.Now()
-	resp := svc.Reply(context.Background(), &req)
+	resp := harness.service.Reply(context.Background(), &req)
 	elapsed := time.Since(started)
 
 	assert.Equal(t, "Вы сказали: are you there", resp.Response.Text)
 	assert.Less(t, elapsed, 500*time.Millisecond)
-	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Fallbacks), 0.001)
+	assert.InDelta(t, 1.0, testutil.ToFloat64(harness.metrics.Fallbacks), 0.001)
 }
 
 func TestServiceAnonymousNeverCallsLLM(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("must not be used")
-	svc, metrics := newService(t, transport, testChatConfig(testServiceDeadline))
+	harness := newService(t, transport, testChatConfig(testServiceDeadline))
 	req := authorizedTurn("hello there")
 	req.Session.User = nil
 
-	resp := svc.Reply(context.Background(), &req)
+	resp := harness.service.Reply(context.Background(), &req)
 
 	assert.Equal(t, "Вы сказали: hello there", resp.Response.Text)
 	calls, _ := transport.state()
 	assert.Zero(t, calls)
-	assert.Zero(t, testutil.ToFloat64(metrics.Requests))
-	assert.Zero(t, testutil.ToFloat64(metrics.Fallbacks))
+	assert.Zero(t, counterValue(t, harness.reg, "alice_llm_requests_total"))
+	assert.Zero(t, testutil.ToFloat64(harness.metrics.Fallbacks))
 }
 
 func TestServiceHistoryStaysBounded(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("Коротко. Я здесь.")
-	svc, _ := newService(t, transport, testChatConfig(testServiceDeadline))
+	harness := newService(t, transport, testChatConfig(testServiceDeadline))
 
 	for range chat.MaxDialogTurns * 2 {
 		req := authorizedTurn("сообщение")
-		_ = svc.Reply(context.Background(), &req)
+		_ = harness.service.Reply(context.Background(), &req)
 	}
 
 	_, prompts := transport.state()
