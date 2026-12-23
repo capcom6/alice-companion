@@ -35,6 +35,7 @@ const (
 	unknownStepName     = "запрос"
 	unknownActionReason = "действие не поддерживается"
 	unknownDeviceReason = "устройство не найдено"
+	unknownToolReason   = "неизвестная команда"
 	invalidValueReason  = "недопустимое значение"
 	unparsableReason    = "не удалось разобрать команду"
 	platformReason      = "ошибка платформы"
@@ -213,6 +214,17 @@ func decodeToolArguments(raw string) (deviceActionArgs, error) {
 	}
 
 	return args, nil
+}
+
+// unknownToolNameStep shapes the ERROR step for a tool call whose function
+// name is not the control-device tool: a spoken reason and no platform call.
+func unknownToolNameStep() stepResult {
+	return stepResult{
+		name:    unknownStepName,
+		phrase:  "",
+		status:  iot.ActionStatusError,
+		errText: unknownToolReason,
+	}
 }
 
 // actionErrPhrase maps a platform action_result error code onto spoken Russian.

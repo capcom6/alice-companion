@@ -287,7 +287,8 @@ func (s *Service) runToolTurn(
 	return s.speak(req, buildActionReport(results))
 }
 
-// executeToolCall runs one control_device call: decode arguments, check the
+// executeToolCall runs one control_device call: reject a call whose function
+// name is not the control-device tool, decode arguments, check the
 // capability allowlist, resolve the device against the snapshot, then post the
 // action under the adapter's per-call timeout. platformFailed reports a
 // transport-level failure with no per-step result, which the caller turns into
@@ -297,6 +298,9 @@ func (s *Service) executeToolCall(
 	snapshot iot.Snapshot,
 	call llm.ToolCall,
 ) (stepResult, bool) {
+	if call.Name != controlDeviceName {
+		return unknownToolNameStep(), false
+	}
 	args, err := decodeToolArguments(call.Arguments)
 	if err != nil {
 		return stepResult{
@@ -306,7 +310,6 @@ func (s *Service) executeToolCall(
 			errText: unparsableReason,
 		}, false
 	}
-
 	spec, ok := findAction(s.actions, args.Action)
 	if !ok {
 		return stepResult{

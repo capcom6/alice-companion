@@ -89,11 +89,18 @@ const errorLivingPayload = `{
 // toolCallCompletionPayload builds one completion whose message carries the
 // given control_device argument payloads as tool calls.
 func toolCallCompletionPayload(argumentSets ...string) string {
+	return namedToolCallCompletionPayload(toolNameLiteral, argumentSets...)
+}
+
+// namedToolCallCompletionPayload builds one completion whose message carries
+// tool calls under the given function name, so a test can forge a call name
+// that is not the control_device tool.
+func namedToolCallCompletionPayload(name string, argumentSets ...string) string {
 	calls := make([]string, 0, len(argumentSets))
 	for i, args := range argumentSets {
 		calls = append(calls, fmt.Sprintf(
 			`{"id":"call-%d","type":"function","function":{"name":%q,"arguments":%q}}`,
-			i+1, toolNameLiteral, args,
+			i+1, name, args,
 		))
 	}
 
@@ -741,11 +748,49 @@ func TestNonAllowlistedUserStillChatsWithoutTools(t *testing.T) {
 	assert.Equal(t, "Как дела?", resp.Response.Text)
 	assert.Zero(t, testutil.ToFloat64(harness.metrics.Denied))
 	assert.Empty(t, platform.bodies())
+	// Two properties must both hold: the snapshot is never fetched for a
+	// non-allowlisted turn, and no captured prompt message carries it.
+	assert.Zero(t, platform.gets(), "a non-allowlisted turn must never fetch the snapshot")
+
 	_, prompts := transport.state()
 	require.NotEmpty(t, prompts)
 	require.NotEmpty(t, prompts[0])
-	assert.NotContains(t, prompts[0][0].Content, "Состояние дома",
-		"a non-allowlisted turn must not receive the home snapshot")
+	require.Equal(t, "system", prompts[0][0].Role)
+	require.Equal(t, "user", prompts[0][len(prompts[0])-1].Role)
+
+	for i, msg := range prompts[0] {
+		assert.NotContains(t, msg.Content, "Состояние дома",
+			"prompt message %d must not receive the home snapshot", i)
+		assert.NotContains(t, msg.Content, "Кухонный свет",
+			"prompt message %d must not receive the home snapshot", i)
+	}
+}
+
+// TestWrongToolNameReportsErrorWithoutPlatformCall pins the tool-name guard:
+// a call whose function name is not control_device is a spoken ERROR step
+// with zero platform POSTs, and it is not an authorization denial.
+func TestWrongToolNameReportsErrorWithoutPlatformCall(t *testing.T) {
+	t.Parallel()
+
+	platform := newFakePlatform(t, 0, doneKitchenPayload)
+	transport := newScriptedTransport(namedToolCallCompletionPayload(
+		"get_device_state",
+		`{"device":"кухня","action":"turn_off"}`,
+	))
+	harness := newIOTHarness(t, transport, allowlistedChatConfig(), platform, defaultIOTTimeout, zap.NewNop())
+
+	req := authorizedTurn("выключи свет на кухне")
+	resp := harness.service.Reply(context.Background(), &req)
+
+	assert.Equal(t, "Не удалось: запрос - неизвестная команда.", resp.Response.Text)
+	assert.NotEmpty(t, resp.Response.TTS)
+	assert.NotContains(t, resp.Response.TTS, "<speak")
+	assert.Zero(t, platform.arrivals(), "a rejected tool name must never POST to the platform")
+	assert.Empty(t, platform.bodies(), "a rejected tool name must never POST to the platform")
+	assert.Zero(t, counterValue(t, harness.reg, "alice_iot_actions_total"))
+	assert.Zero(t, testutil.ToFloat64(harness.metrics.Denied),
+		"a capability rejection is not an authorization denial")
+	assert.Zero(t, testutil.ToFloat64(harness.metrics.Fallbacks))
 }
 
 // TestSnapshotFailureStillSpeaksPlainText pins the nil-snapshot chat path:
