@@ -19,6 +19,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
+	"github.com/capcom6/alice-companion/internal/tools"
 	"github.com/capcom6/alice-companion/internal/tts"
 	"github.com/go-core-fx/goosefx"
 	"github.com/go-core-fx/sqlfx"
@@ -307,6 +308,7 @@ func newHarnessOn(t *testing.T, bunDB *bun.DB, transport http.RoundTripper, cfg 
 		dialogs,
 		memService,
 		iotService,
+		tools.NewService(iotService, zap.NewNop()),
 		zap.NewNop(),
 	)
 

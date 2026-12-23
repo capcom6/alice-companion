@@ -18,6 +18,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
+	"github.com/capcom6/alice-companion/internal/tools"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -331,6 +332,7 @@ func newIOTHarness(
 		dialogs,
 		memService,
 		iotService,
+		tools.NewService(iotService, logger),
 		logger,
 	)
 

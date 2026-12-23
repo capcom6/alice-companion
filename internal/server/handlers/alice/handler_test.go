@@ -22,6 +22,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server/auth"
 	alicehttp "github.com/capcom6/alice-companion/internal/server/handlers/alice"
+	"github.com/capcom6/alice-companion/internal/tools"
 	"github.com/go-core-fx/fiberfx"
 	"github.com/go-core-fx/fiberfx/validation"
 	"github.com/go-core-fx/goosefx"
@@ -177,6 +178,7 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *pro
 		chat.NewDialogStore(),
 		newMemoryService(t),
 		iotService,
+		tools.NewService(iotService, zap.NewNop()),
 		zap.NewNop(),
 	)
 

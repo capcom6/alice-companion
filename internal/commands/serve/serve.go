@@ -13,6 +13,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server"
+	"github.com/capcom6/alice-companion/internal/tools"
 	"github.com/go-core-fx/bunfx"
 	"github.com/go-core-fx/cachefx"
 	"github.com/go-core-fx/fiberfx"
@@ -99,6 +100,7 @@ func options(version healthfx.Version) []fx.Option {
 		memory.Module(),
 		chat.Module(),
 		iot.Module(),
+		tools.Module(),
 
 		fx.Invoke(func(lc fx.Lifecycle, logger *zap.Logger) {
 			lc.Append(fx.Hook{
