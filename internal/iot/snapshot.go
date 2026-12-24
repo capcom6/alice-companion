@@ -35,24 +35,25 @@ func newSnapshotCache(ttl time.Duration) *snapshotCache {
 }
 
 // get returns the cached snapshot while it is fresh, otherwise fetches a new
-// one through the client's per-call timeout. Fetch failures are never cached,
-// so a transient outage only costs the current turn.
-func (c *snapshotCache) get(ctx context.Context, client *Client) (Snapshot, error) {
+// one through the client's per-call timeout, passing the fetch's response
+// metadata through for the service layer's logging. Fetch failures are never
+// cached, so a transient outage only costs the current turn.
+func (c *snapshotCache) get(ctx context.Context, client *Client) (Snapshot, callMeta, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if c.valid && time.Since(c.fetchedAt) < c.ttl {
-		return *c.snapshot, nil
+		return *c.snapshot, callMeta{}, nil
 	}
 
-	snapshot, err := client.Snapshot(ctx)
+	snapshot, meta, err := client.snapshot(ctx)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("fetch snapshot: %w", err)
+		return Snapshot{}, meta, fmt.Errorf("fetch snapshot: %w", err)
 	}
 
 	c.snapshot = &snapshot
 	c.fetchedAt = time.Now()
 	c.valid = true
 
-	return snapshot, nil
+	return snapshot, meta, nil
 }

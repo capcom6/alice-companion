@@ -3,6 +3,7 @@ module github.com/capcom6/alice-companion
 go 1.26.7
 
 require (
+	github.com/capcom6/go-restkit v0.0.2
 	github.com/go-core-fx/bunfx v0.1.0
 	github.com/go-core-fx/cachefx v0.2.0
 	github.com/go-core-fx/config v0.1.0

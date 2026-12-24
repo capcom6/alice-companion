@@ -9,10 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
 )
 
 const inPackageSnapshotPayload = `{"status":"ok","request_id":"req-in-package","devices":[],"scenarios":[]}`
@@ -45,22 +43,20 @@ func TestSnapshotCacheRefreshesAfterTTL(t *testing.T) {
 	client := NewClient(
 		Config{Token: "y0-in-package-cache-test", Timeout: time.Second},
 		&http.Client{Transport: transport},
-		NewMetrics(prometheus.NewRegistry()),
-		zap.NewNop(),
 	)
 	cache := newSnapshotCache(50 * time.Millisecond)
 	ctx := context.Background()
 
-	_, err := cache.get(ctx, client)
+	_, _, err := cache.get(ctx, client)
 	require.NoError(t, err)
 
-	_, err = cache.get(ctx, client)
+	_, _, err = cache.get(ctx, client)
 	require.NoError(t, err)
 	require.Equal(t, int32(1), transport.calls.Load(), "a fresh snapshot must be served from cache")
 
 	time.Sleep(100 * time.Millisecond)
 
-	_, err = cache.get(ctx, client)
+	_, _, err = cache.get(ctx, client)
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), transport.calls.Load(), "an expired snapshot must be refetched")
 }

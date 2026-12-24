@@ -117,13 +117,17 @@ func (r *rewriteTransport) RoundTrip(request *http.Request) (*http.Response, err
 	return r.base.RoundTrip(rewritten)
 }
 
+// newClient builds the module entry point under test. The platform client
+// itself no longer carries metrics or the logger (decision D15/C1), so the
+// contract tests observe it through the Service, which owns both and forwards
+// the same wire calls; every assertion below stays at the client contract.
 func newClient(
 	t *testing.T,
 	srv *httptest.Server,
 	config iot.Config,
 	metrics *iot.Metrics,
 	logger *zap.Logger,
-) *iot.Client {
+) *iot.Service {
 	t.Helper()
 
 	target, err := url.Parse(srv.URL)
@@ -131,7 +135,7 @@ func newClient(
 
 	httpClient := &http.Client{Transport: &rewriteTransport{target: target, base: http.DefaultTransport}}
 
-	return iot.NewClient(config, httpClient, metrics, logger)
+	return iot.NewService(config, httpClient, metrics, logger)
 }
 
 func captureHandler(t *testing.T, payload string) (*httptest.Server, <-chan capturedRequest) {

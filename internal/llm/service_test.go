@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/capcom6/alice-companion/internal/llm"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
@@ -23,14 +21,12 @@ const completionPayload = `{"id":"x","object":"chat.completion","created":0,"mod
 	`"choices":[{"index":0,"message":{"role":"assistant","content":"Привет! Чем помочь?"},` +
 	`"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
 
-func newSDK(config llm.Config, httpClient *http.Client) *openai.Client {
-	sdk := openai.NewClient(
-		option.WithAPIKey(config.APIKey),
-		option.WithBaseURL(config.BaseURL),
-		option.WithHTTPClient(httpClient),
-	)
-
-	return &sdk
+// newService builds the module entry point under test. The former llm.Client
+// merged into llm.Service (decision D15/C3): the SDK client is constructed
+// internally from the injected HTTP client, so transport injection flows
+// through httpClient exactly as before.
+func newService(config llm.Config, httpClient *http.Client, metrics *llm.Metrics, logger *zap.Logger) *llm.Service {
+	return llm.NewService(config, httpClient, metrics, logger)
 }
 
 func TestClientCompletesThroughInjectedHTTPClient(t *testing.T) {
@@ -50,9 +46,7 @@ func TestClientCompletesThroughInjectedHTTPClient(t *testing.T) {
 		Timeout:   time.Second,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, srv.Client())
-	require.NotNil(t, sdk)
-	client := llm.NewClient(config, sdk, metrics, zap.NewNop())
+	client := newService(config, srv.Client(), metrics, zap.NewNop())
 
 	answer, err := client.Complete(context.Background(), []llm.Message{
 		{Role: "user", Content: "привет"},
@@ -81,9 +75,7 @@ func TestClientForcedOutageRedactsKeyAtDebugLevel(t *testing.T) {
 		Timeout:   time.Second,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, srv.Client())
-	require.NotNil(t, sdk)
-	client := llm.NewClient(config, sdk, metrics, zap.New(core))
+	client := newService(config, srv.Client(), metrics, zap.New(core))
 
 	_, err := client.Complete(context.Background(), []llm.Message{
 		{Role: "user", Content: "привет"},
@@ -119,9 +111,7 @@ func TestClientNullCompletionIsUnavailable(t *testing.T) {
 		Timeout:   time.Second,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, srv.Client())
-	require.NotNil(t, sdk)
-	client := llm.NewClient(config, sdk, metrics, zap.NewNop())
+	client := newService(config, srv.Client(), metrics, zap.NewNop())
 
 	_, err := client.Complete(context.Background(), []llm.Message{
 		{Role: "user", Content: "привет"},
@@ -130,15 +120,16 @@ func TestClientNullCompletionIsUnavailable(t *testing.T) {
 	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
 }
 
+// TestClientWithoutKeyIsUnavailableImmediately pins tokenless boot: an empty
+// API key must not construct an SDK client inside NewService, so the call
+// fails fast into the fallback path with the request counter still counted.
 func TestClientWithoutKeyIsUnavailableImmediately(t *testing.T) {
 	t.Parallel()
 
 	config := llm.Config{Timeout: time.Second}
 	metrics := llm.NewMetrics(prometheus.NewRegistry())
-	var sdk *openai.Client
-	assert.Nil(t, sdk, "empty API key must not construct an SDK client")
 
-	client := llm.NewClient(config, sdk, metrics, zap.NewNop())
+	client := newService(config, &http.Client{}, metrics, zap.NewNop())
 	_, err := client.Complete(context.Background(), []llm.Message{
 		{Role: "user", Content: "привет"},
 	})
@@ -164,9 +155,7 @@ func TestClientHonorsTimeout(t *testing.T) {
 		Timeout:   20 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	sdk := newSDK(config, srv.Client())
-	require.NotNil(t, sdk)
-	client := llm.NewClient(config, sdk, metrics, zap.NewNop())
+	client := newService(config, srv.Client(), metrics, zap.NewNop())
 
 	started := time.Now()
 	_, err := client.Complete(context.Background(), []llm.Message{

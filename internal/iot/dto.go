@@ -125,12 +125,6 @@ type actionResultWire struct {
 	ErrorMessage string `json:"error_message"`
 }
 
-// responseMeta is the request_id/message envelope shared by platform responses.
-type responseMeta struct {
-	RequestID string `json:"request_id"`
-	Message   string `json:"message"`
-}
-
 // newActionResults flattens the nested action response into per-step results.
 func newActionResults(response actionResponse) []ActionResult {
 	results := make([]ActionResult, 0, len(response.Devices))

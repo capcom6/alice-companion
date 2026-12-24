@@ -33,7 +33,7 @@ func TestTransportErrorNeverCarriesToken(t *testing.T) {
 
 	core, logs := observer.New(zapcore.DebugLevel)
 	metrics := iot.NewMetrics(prometheus.NewRegistry())
-	client := iot.NewClient(
+	client := iot.NewService(
 		iot.Config{Token: testToken, Timeout: time.Second},
 		&http.Client{Transport: tokenEchoTransport{}},
 		metrics,
