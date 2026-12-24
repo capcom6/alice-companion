@@ -32,7 +32,7 @@ func TestTransportErrorNeverCarriesToken(t *testing.T) {
 	t.Parallel()
 
 	core, logs := observer.New(zapcore.DebugLevel)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := iot.NewClient(
 		iot.Config{Token: testToken, Timeout: time.Second},
 		&http.Client{Transport: tokenEchoTransport{}},
@@ -62,7 +62,7 @@ func TestRunScenarioRejectsNonOKBody(t *testing.T) {
 	t.Parallel()
 
 	srv, captured := captureHandler(t, `{"request_id": "req-sc-err", "status": "error"}`)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 	err := client.RunScenario(context.Background(), "sc-1")

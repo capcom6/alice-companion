@@ -283,19 +283,19 @@ func newHarnessOn(t *testing.T, bunDB *bun.DB, transport http.RoundTripper, cfg 
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	llmService := llm.NewServiceWithRegisterer(reg, llmCfg, &http.Client{Transport: transport}, zap.NewNop())
+	llmService := llm.NewService(llmCfg, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop())
 
-	memMetrics := memory.NewMetricsWith(reg)
+	memMetrics := memory.NewMetrics(reg)
 	memService := memory.New(memory.NewRepository(bunDB), memMetrics)
 	dialogs := chat.NewDialogStore()
 
-	iotService := iot.NewServiceWithRegisterer(
-		reg,
+	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},
 		&http.Client{Transport: unexpectedIOTTransport{}},
+		iot.NewMetrics(reg),
 		zap.NewNop(),
 	)
-	chatMetrics := chat.NewMetricsWith(reg)
+	chatMetrics := chat.NewMetrics(reg)
 
 	svc := chat.New(
 		cfg,

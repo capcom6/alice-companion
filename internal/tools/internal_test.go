@@ -65,10 +65,10 @@ func newTestService(t *testing.T) (*Service, *countingTransport) {
 	t.Helper()
 
 	transport := &countingTransport{}
-	iotService := iot.NewServiceWithRegisterer(
-		prometheus.NewRegistry(),
+	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},
 		&http.Client{Transport: transport},
+		iot.NewMetrics(prometheus.NewRegistry()),
 		zap.NewNop(),
 	)
 
@@ -128,10 +128,10 @@ func TestExecuteExpiredRunCtxDegradesBeforeAnyPlatformCall(t *testing.T) {
 func TestExecuteReportSpeaksFractionalBrightnessWithoutTruncation(t *testing.T) {
 	t.Parallel()
 
-	iotService := iot.NewServiceWithRegisterer(
-		prometheus.NewRegistry(),
+	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},
 		&http.Client{Transport: doneTransport{}},
+		iot.NewMetrics(prometheus.NewRegistry()),
 		zap.NewNop(),
 	)
 	svc := NewService(iotService, zap.NewNop())
@@ -159,10 +159,10 @@ func TestExecuteReportSpeaksFractionalBrightnessWithoutTruncation(t *testing.T) 
 func TestExecuteReportKeepsIntegerBrightnessByteIdentical(t *testing.T) {
 	t.Parallel()
 
-	iotService := iot.NewServiceWithRegisterer(
-		prometheus.NewRegistry(),
+	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},
 		&http.Client{Transport: doneTransport{}},
+		iot.NewMetrics(prometheus.NewRegistry()),
 		zap.NewNop(),
 	)
 	svc := NewService(iotService, zap.NewNop())

@@ -23,13 +23,10 @@ type Metrics struct {
 	Denied    prometheus.Counter
 }
 
-// NewMetrics registers the chat counters with the default registerer.
-func NewMetrics() *Metrics {
-	return NewMetricsWith(prometheus.DefaultRegisterer)
-}
-
-// NewMetricsWith registers the chat counters with the given registerer.
-func NewMetricsWith(reg prometheus.Registerer) *Metrics {
+// NewMetrics registers the chat counters with the given registerer. It is the
+// module's only constructor (decision D17): the fx graph builds it from the
+// app-level Registerer.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
 	factory := promauto.With(reg)
 
 	return &Metrics{

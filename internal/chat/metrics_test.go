@@ -16,7 +16,7 @@ func TestChatMetricsRegisterHistoricalFQNames(t *testing.T) {
 	t.Parallel()
 
 	reg := prometheus.NewRegistry()
-	metrics := chat.NewMetricsWith(reg)
+	metrics := chat.NewMetrics(reg)
 	metrics.IncFallback()
 	metrics.IncDenied()
 

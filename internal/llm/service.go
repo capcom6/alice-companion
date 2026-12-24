@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 )
 
@@ -16,22 +15,12 @@ type Service struct {
 	client *Client
 }
 
-// NewService builds the production service over the default registerer,
-// constructing the SDK client and counters internally.
-func NewService(cfg Config, httpClient *http.Client, logger *zap.Logger) *Service {
-	return NewServiceWithRegisterer(prometheus.DefaultRegisterer, cfg, httpClient, logger)
-}
-
-// NewServiceWithRegisterer builds the service with an explicit registerer so
-// tests can gather the module counters without touching the default registry.
-func NewServiceWithRegisterer(
-	reg prometheus.Registerer,
-	cfg Config,
-	httpClient *http.Client,
-	logger *zap.Logger,
-) *Service {
+// NewService builds the service over the given module counters: the SDK
+// client is constructed internally while the counters come from the private
+// Metrics provider (decision D17).
+func NewService(cfg Config, httpClient *http.Client, metrics *Metrics, logger *zap.Logger) *Service {
 	return &Service{
-		client: NewClient(cfg, newOpenAIClient(cfg, httpClient, logger), NewMetricsWith(reg), logger),
+		client: NewClient(cfg, newOpenAIClient(cfg, httpClient, logger), metrics, logger),
 	}
 }
 

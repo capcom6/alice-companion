@@ -45,7 +45,7 @@ func TestSnapshotCacheRefreshesAfterTTL(t *testing.T) {
 	client := NewClient(
 		Config{Token: "y0-in-package-cache-test", Timeout: time.Second},
 		&http.Client{Transport: transport},
-		NewMetricsWith(prometheus.NewRegistry()),
+		NewMetrics(prometheus.NewRegistry()),
 		zap.NewNop(),
 	)
 	cache := newSnapshotCache(50 * time.Millisecond)

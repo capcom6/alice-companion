@@ -23,6 +23,7 @@ import (
 	"github.com/go-core-fx/logger"
 	"github.com/go-core-fx/sqlfx"
 	"github.com/go-core-fx/validatorfx"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
@@ -92,6 +93,9 @@ func options(version healthfx.Version) []fx.Option {
 		cache.Module(),
 		db.Module(),
 		server.Module(),
+		// App-level Registerer every module Metrics provider resolves from
+		// (decision D17).
+		fx.Provide(func() prometheus.Registerer { return prometheus.DefaultRegisterer }),
 		//
 		// BUSINESS MODULES
 		fx.Supply(version),

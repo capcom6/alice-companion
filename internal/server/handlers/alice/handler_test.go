@@ -148,7 +148,7 @@ func newMemoryService(t *testing.T) *memory.Service {
 	bunDB := bun.NewDB(sqlDB, sqlitedialect.New())
 	t.Cleanup(func() { _ = bunDB.Close() })
 
-	return memory.New(memory.NewRepository(bunDB), memory.NewMetricsWith(prometheus.NewRegistry()))
+	return memory.New(memory.NewRepository(bunDB), memory.NewMetrics(prometheus.NewRegistry()))
 }
 
 func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *prometheus.Registry) {
@@ -162,19 +162,19 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *pro
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	llmService := llm.NewServiceWithRegisterer(reg, config, &http.Client{Transport: transport}, zap.NewNop())
+	llmService := llm.NewService(config, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop())
 
-	iotService := iot.NewServiceWithRegisterer(
-		reg,
+	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},
 		&http.Client{Transport: unexpectedIOTTransport{}},
+		iot.NewMetrics(reg),
 		zap.NewNop(),
 	)
 
 	svc := chat.New(
 		chat.NewConfig(testChatDeadline, "Алиса", "", nil),
 		llmService,
-		chat.NewMetricsWith(reg),
+		chat.NewMetrics(reg),
 		chat.NewDialogStore(),
 		newMemoryService(t),
 		iotService,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/zap"
 )
 
@@ -17,23 +16,12 @@ type Service struct {
 	snapshots *snapshotCache
 }
 
-// NewService builds the production service over the default registerer,
-// constructing the client and counters internally with the default snapshot
-// TTL.
-func NewService(cfg Config, httpClient *http.Client, logger *zap.Logger) *Service {
-	return NewServiceWithRegisterer(prometheus.DefaultRegisterer, cfg, httpClient, logger)
-}
-
-// NewServiceWithRegisterer builds the service with an explicit registerer so
-// tests can gather the module counters without touching the default registry.
-func NewServiceWithRegisterer(
-	reg prometheus.Registerer,
-	cfg Config,
-	httpClient *http.Client,
-	logger *zap.Logger,
-) *Service {
+// NewService builds the service over the given module counters: the platform
+// client and snapshot cache are constructed internally while the counters
+// come from the private Metrics provider (decision D17).
+func NewService(cfg Config, httpClient *http.Client, metrics *Metrics, logger *zap.Logger) *Service {
 	return &Service{
-		client:    NewClient(cfg, httpClient, NewMetricsWith(reg), logger),
+		client:    NewClient(cfg, httpClient, metrics, logger),
 		snapshots: newSnapshotCache(snapshotTTL),
 	}
 }

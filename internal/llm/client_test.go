@@ -42,7 +42,7 @@ func TestClientCompletesThroughInjectedHTTPClient(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	metrics := llm.NewMetrics(prometheus.NewRegistry())
 	config := llm.Config{
 		BaseURL:   srv.URL + "/v1",
 		Model:     "m",
@@ -73,7 +73,7 @@ func TestClientForcedOutageRedactsKeyAtDebugLevel(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	core, logs := observer.New(zapcore.DebugLevel)
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	metrics := llm.NewMetrics(prometheus.NewRegistry())
 	config := llm.Config{
 		BaseURL:   srv.URL + "/v1",
 		Model:     "m",
@@ -111,7 +111,7 @@ func TestClientNullCompletionIsUnavailable(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	metrics := llm.NewMetrics(prometheus.NewRegistry())
 	config := llm.Config{
 		BaseURL:   srv.URL + "/v1",
 		Model:     "m",
@@ -134,7 +134,7 @@ func TestClientWithoutKeyIsUnavailableImmediately(t *testing.T) {
 	t.Parallel()
 
 	config := llm.Config{Timeout: time.Second}
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	metrics := llm.NewMetrics(prometheus.NewRegistry())
 	var sdk *openai.Client
 	assert.Nil(t, sdk, "empty API key must not construct an SDK client")
 
@@ -156,7 +156,7 @@ func TestClientHonorsTimeout(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	metrics := llm.NewMetricsWith(prometheus.NewRegistry())
+	metrics := llm.NewMetrics(prometheus.NewRegistry())
 	config := llm.Config{
 		BaseURL:   srv.URL + "/v1",
 		Model:     "m",
@@ -185,7 +185,7 @@ func TestMetricsExposeRequestCounter(t *testing.T) {
 	t.Parallel()
 
 	reg := prometheus.NewRegistry()
-	metrics := llm.NewMetricsWith(reg)
+	metrics := llm.NewMetrics(reg)
 	metrics.IncRequest()
 
 	families, err := reg.Gather()

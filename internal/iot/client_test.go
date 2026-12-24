@@ -159,7 +159,7 @@ func TestSnapshotQueriesUserInfo(t *testing.T) {
 	t.Parallel()
 
 	srv, captured := captureHandler(t, snapshotPayload)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 	snapshot, err := client.Snapshot(context.Background())
@@ -221,7 +221,7 @@ func TestExecuteActionSendsWireContractAndReturnsDone(t *testing.T) {
 	t.Parallel()
 
 	srv, captured := captureHandler(t, doneActionPayload)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 	results, err := client.ExecuteAction(context.Background(), iot.ActionRequest{
@@ -283,7 +283,7 @@ func TestExecuteActionSurfacesPlatformErrorCodes(t *testing.T) {
 				`"capabilities":[{"type":"devices.capabilities.on_off","state":{"instance":"on",` +
 				`"action_result":{"status":"ERROR","error_code":"` + code + `","error_message":"failed: ` + code + `"}}}]}]}`
 			srv, _ := captureHandler(t, payload)
-			metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+			metrics := iot.NewMetrics(prometheus.NewRegistry())
 			client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 			results, err := client.ExecuteAction(context.Background(), iot.ActionRequest{
@@ -312,7 +312,7 @@ func TestRunScenarioReturnsSuccessOnly(t *testing.T) {
 	t.Parallel()
 
 	srv, captured := captureHandler(t, `{"request_id": "req-sc-1", "status": "ok"}`)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 	require.NoError(t, client.RunScenario(context.Background(), "sc-1"))
@@ -330,7 +330,7 @@ func TestRunScenarioEscapesScenarioID(t *testing.T) {
 	t.Parallel()
 
 	srv, captured := captureHandler(t, `{"request_id": "req-sc-2", "status": "ok"}`)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 	require.NoError(t, client.RunScenario(context.Background(), "sc/../admin"))
@@ -365,7 +365,7 @@ func TestErrorClassification(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 
-			metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+			metrics := iot.NewMetrics(prometheus.NewRegistry())
 			client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
 			_, err := client.ExecuteAction(context.Background(), iot.ActionRequest{
@@ -397,7 +397,7 @@ func TestTimeout(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: 20 * time.Millisecond}, metrics, zap.NewNop())
 
 	started := time.Now()
@@ -430,7 +430,7 @@ func TestTokenNeverAppearsInLogsOrErrors(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	core, logs := observer.New(zapcore.DebugLevel)
-	metrics := iot.NewMetricsWith(prometheus.NewRegistry())
+	metrics := iot.NewMetrics(prometheus.NewRegistry())
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.New(core))
 
 	_, err := client.ExecuteAction(context.Background(), iot.ActionRequest{
@@ -467,7 +467,7 @@ func TestActionsCounterIncrements(t *testing.T) {
 	t.Parallel()
 
 	reg := prometheus.NewRegistry()
-	metrics := iot.NewMetricsWith(reg)
+	metrics := iot.NewMetrics(reg)
 	srv, _ := captureHandler(t, `{"status":"ok","request_id":"req-m-1","devices":[]}`)
 	client := newClient(t, srv, iot.Config{Token: testToken, Timeout: time.Second}, metrics, zap.NewNop())
 
