@@ -3,6 +3,7 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/capcom6/alice-companion/internal/iot"
@@ -29,7 +30,7 @@ const (
 	turnOnPhrase  = "включение"
 	turnOffPhrase = "выключение"
 
-	brightnessPhraseFmt = "яркость %d"
+	brightnessPhraseFmt = "яркость %s"
 	reportItemSeparator = "; "
 )
 
@@ -84,11 +85,18 @@ func platformErrPhrase(err error) string {
 	}
 }
 
+// formatSpokenNumber renders a float for speech without truncation: the
+// shortest round-trip decimal with a Russian comma (50.7 -> "50,7"), while
+// integer values stay byte-identical (80 -> "80").
+func formatSpokenNumber(value float64) string {
+	return strings.Replace(strconv.FormatFloat(value, 'f', -1, 64), ".", ",", 1)
+}
+
 // actionPhraseFor renders the spoken noun for one executed action.
 func actionPhraseFor(spec actionSpec, value any) string {
 	if spec.numeric {
 		if number, ok := value.(float64); ok {
-			return fmt.Sprintf(brightnessPhraseFmt, int(number))
+			return fmt.Sprintf(brightnessPhraseFmt, formatSpokenNumber(number))
 		}
 
 		return spec.instance

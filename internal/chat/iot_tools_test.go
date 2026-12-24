@@ -1042,3 +1042,54 @@ func TestDebugIdentityLogCarriesUserIDNeverSecrets(t *testing.T) {
 		}
 	}
 }
+
+// TestFractionalBrightnessInStateOnlySpeech pins the owner-approved number
+// rendering on the state-only degrade path: a fractional snapshot value is
+// spoken as "яркость 50,7" (Russian decimal comma), never truncated to "50".
+func TestFractionalBrightnessInStateOnlySpeech(t *testing.T) {
+	t.Parallel()
+
+	platform := newFakePlatform(t, 0) // empty action result -> platform-level degrade
+	fractionalPayload := strings.Replace(chatSnapshotPayload, `"value": 80`, `"value": 50.7`, 1)
+	require.NotEqual(t, chatSnapshotPayload, fractionalPayload, "the fractional payload must differ")
+	platform.setSnapshotPayload(fractionalPayload)
+	transport := newScriptedTransport(toolCallCompletionPayload(
+		`{"device":"кухня","action":"set_brightness","value":50.7}`,
+	))
+	harness := newIOTHarness(t, transport, allowlistedChatConfig(), platform, defaultIOTTimeout, zap.NewNop())
+
+	req := authorizedTurn("поставь яркость 50,7 на кухне")
+	resp := harness.service.Reply(context.Background(), &req)
+
+	assert.Contains(t, resp.Response.Text, "Состояние дома")
+	assert.Contains(t, resp.Response.Text, "яркость 50,7",
+		"a fractional brightness must keep its decimal comma")
+	assert.NotContains(t, resp.Response.Text, "яркость 50.",
+		"a fractional brightness must not be truncated to an integer")
+	assert.Equal(t, 1, platform.arrivals(), "the action POST must reach the platform")
+	assert.InDelta(t, 1.0, testutil.ToFloat64(harness.metrics.Fallbacks), 0.001)
+}
+
+// TestFractionalBrightnessInSnapshotContext pins the fractional rendering in
+// the prompt tail: the model sees "яркость 50,7" for a fractional snapshot
+// value, so the LLM never learns a truncated integer.
+func TestFractionalBrightnessInSnapshotContext(t *testing.T) {
+	t.Parallel()
+
+	platform := newFakePlatform(t, 0, doneKitchenPayload)
+	fractionalPayload := strings.Replace(chatSnapshotPayload, `"value": 80`, `"value": 50.7`, 1)
+	require.NotEqual(t, chatSnapshotPayload, fractionalPayload, "the fractional payload must differ")
+	platform.setSnapshotPayload(fractionalPayload)
+	transport := newFakeLLMTransport("Коротко.")
+	harness := newIOTHarness(t, transport, allowlistedChatConfig(), platform, defaultIOTTimeout, zap.NewNop())
+
+	req := authorizedTurn("что у меня дома?")
+	_ = harness.service.Reply(context.Background(), &req)
+
+	_, prompts := transport.state()
+	require.NotEmpty(t, prompts)
+	require.NotEmpty(t, prompts[0])
+	last := prompts[0][len(prompts[0])-1]
+	assert.Contains(t, last.Content, "яркость 50,7",
+		"the snapshot tail must keep the fractional brightness")
+}

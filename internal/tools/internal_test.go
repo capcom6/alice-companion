@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
+
+// doneBrightnessPayload is a fixed DONE action response for one brightness
+// step, so the report path can run without a real adapter.
+const doneBrightnessPayload = `{"status":"ok","request_id":"req-bright","devices":[{"id":"lamp-kitchen",` +
+	`"capabilities":[{"type":"devices.capabilities.range",` +
+	`"state":{"instance":"brightness","action_result":{"status":"DONE"}}}]}]}`
 
 // countingTransport records every platform request and fails it: mechanics
 // tests must prove zero platform traffic instead of reaching the adapter.
@@ -36,6 +44,19 @@ func (c *countingTransport) arrivals() int {
 	defer c.mu.Unlock()
 
 	return c.calls
+}
+
+// doneTransport serves the fixed DONE action response for any platform
+// call, so the D9-B report path can be exercised end to end.
+type doneTransport struct{}
+
+func (doneTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Body:       io.NopCloser(strings.NewReader(doneBrightnessPayload)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+	}, nil
 }
 
 // newTestService builds a tools service over an IoT service whose transport
@@ -98,4 +119,65 @@ func TestExecuteExpiredRunCtxDegradesBeforeAnyPlatformCall(t *testing.T) {
 	assert.True(t, degraded)
 	assert.Empty(t, report)
 	assert.Zero(t, transport.arrivals(), "an expired run context must not reach the platform")
+}
+
+// TestExecuteReportSpeaksFractionalBrightnessWithoutTruncation pins the
+// owner-approved number rendering on the D9-B report path: a set_brightness
+// value of 50.7 reaches the platform as 50.7 and is spoken as "яркость
+// 50,7" (Russian decimal comma), never truncated to "яркость 50".
+func TestExecuteReportSpeaksFractionalBrightnessWithoutTruncation(t *testing.T) {
+	t.Parallel()
+
+	iotService := iot.NewServiceWithRegisterer(
+		prometheus.NewRegistry(),
+		iot.Config{Token: "", Timeout: time.Second},
+		&http.Client{Transport: doneTransport{}},
+		zap.NewNop(),
+	)
+	svc := NewService(iotService, zap.NewNop())
+
+	snapshot := iot.Snapshot{
+		Devices: []iot.Device{{ID: "lamp-kitchen", Name: "Кухонный свет"}},
+	}
+	calls := []llm.ToolCall{{
+		ID:        "call-1",
+		Name:      controlDeviceName,
+		Arguments: `{"device":"Кухонный свет","action":"set_brightness","value":50.7}`,
+	}}
+
+	report, degraded := svc.Execute(context.Background(), snapshot, calls)
+
+	require.False(t, degraded)
+	assert.Equal(t, "Готово: Кухонный свет - яркость 50,7.", report)
+	assert.Contains(t, report, "яркость 50,7")
+	assert.NotContains(t, report, "яркость 50.",
+		"a fractional brightness must not be truncated to an integer")
+}
+
+// TestExecuteReportKeepsIntegerBrightnessByteIdentical pins the freeze: an
+// integer set_brightness value keeps the exact pre-fix report wording.
+func TestExecuteReportKeepsIntegerBrightnessByteIdentical(t *testing.T) {
+	t.Parallel()
+
+	iotService := iot.NewServiceWithRegisterer(
+		prometheus.NewRegistry(),
+		iot.Config{Token: "", Timeout: time.Second},
+		&http.Client{Transport: doneTransport{}},
+		zap.NewNop(),
+	)
+	svc := NewService(iotService, zap.NewNop())
+
+	snapshot := iot.Snapshot{
+		Devices: []iot.Device{{ID: "lamp-kitchen", Name: "Кухонный свет"}},
+	}
+	calls := []llm.ToolCall{{
+		ID:        "call-1",
+		Name:      controlDeviceName,
+		Arguments: `{"device":"Кухонный свет","action":"set_brightness","value":80}`,
+	}}
+
+	report, degraded := svc.Execute(context.Background(), snapshot, calls)
+
+	require.False(t, degraded)
+	assert.Equal(t, "Готово: Кухонный свет - яркость 80.", report)
 }

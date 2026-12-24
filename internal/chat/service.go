@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -42,7 +43,7 @@ const (
 	brightnessInstance = "brightness"
 	onInstance         = "on"
 
-	brightnessPhraseFmt = "яркость %d"
+	brightnessPhraseFmt = "яркость %s"
 	reportItemSeparator = "; "
 
 	stateOnlyReportPrefix = "Состояние дома: "
@@ -334,6 +335,13 @@ func stateOnlyAnswer(snapshot iot.Snapshot) string {
 	return stateOnlyReportPrefix + strings.Join(items, reportItemSeparator) + "."
 }
 
+// formatSpokenNumber renders a float for speech without truncation: the
+// shortest round-trip decimal with a Russian comma (50.7 -> "50,7"), while
+// integer values stay byte-identical (80 -> "80").
+func formatSpokenNumber(value float64) string {
+	return strings.Replace(strconv.FormatFloat(value, 'f', -1, 64), ".", ",", 1)
+}
+
 // deviceStatePhrase summarizes one device's retrievable capability states.
 func deviceStatePhrase(device iot.Device) string {
 	states := make([]string, 0, len(device.Capabilities))
@@ -353,7 +361,7 @@ func deviceStatePhrase(device iot.Device) string {
 			}
 		case capability.Type == rangeCapability && instance == brightnessInstance:
 			if brightness, ok := value.(float64); ok {
-				states = append(states, fmt.Sprintf(brightnessPhraseFmt, int(brightness)))
+				states = append(states, fmt.Sprintf(brightnessPhraseFmt, formatSpokenNumber(brightness)))
 			}
 		}
 	}
