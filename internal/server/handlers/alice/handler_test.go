@@ -162,7 +162,7 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *pro
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	llmService := llm.NewService(config, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop())
+	llmService := llm.NewService(config, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop(), nil)
 
 	iotService := iot.NewService(
 		iot.Config{Token: "", Timeout: time.Second},

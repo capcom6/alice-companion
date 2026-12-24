@@ -311,8 +311,6 @@ func newIOTHarness(
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	llmService := llm.NewService(llmCfg, &http.Client{Transport: llmTransport}, llm.NewMetrics(reg), zap.NewNop())
-
 	memMetrics := memory.NewMetrics(reg)
 	memService := memory.New(memory.NewRepository(bunDB), memMetrics)
 	dialogs := chat.NewDialogStore()
@@ -323,6 +321,18 @@ func newIOTHarness(
 		iot.NewMetrics(reg),
 		zap.NewNop(),
 	)
+	toolService := tools.NewService(iotService, logger)
+
+	// D14: the wire tools come from the defs stored in llm.Service, so this
+	// harness feeds the precomputed schema the same way the fx "tools" group
+	// does - the cross-turn tools assertions pin that byte-stable list.
+	llmService := llm.NewService(
+		llmCfg,
+		&http.Client{Transport: llmTransport},
+		llm.NewMetrics(reg),
+		zap.NewNop(),
+		toolService.Schema(),
+	)
 	chatMetrics := chat.NewMetrics(reg)
 
 	svc := chat.New(
@@ -332,7 +342,7 @@ func newIOTHarness(
 		dialogs,
 		memService,
 		iotService,
-		tools.NewService(iotService, logger),
+		toolService,
 		logger,
 	)
 

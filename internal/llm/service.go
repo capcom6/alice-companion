@@ -15,55 +15,45 @@ import (
 const redactionPlaceholder = "[REDACTED]"
 
 // Service is the module-facing completion facade: it holds the OpenAI SDK
-// client, the module counters and the module logger so no other module ever
-// holds *Metrics (owner rule D12). The former llm.Client merged into this
-// type (decision D15/C3), so alice_llm_requests_total is counted here; a nil
-// SDK client means the LLM is not configured and every completion fails
-// fast into the fallback path.
+// client, the stored tool definitions, the module counters and the module
+// logger so no other module ever holds *Metrics (owner rule D12). The former
+// llm.Client merged into this type (decision D15/C3), so alice_llm_requests_total
+// is counted here; a nil SDK client means the LLM is not configured and every
+// completion fails fast into the fallback path.
 type Service struct {
-	client  *openai.Client
-	config  Config
-	metrics *Metrics
-	logger  *zap.Logger
+	client   *openai.Client
+	config   Config
+	metrics  *Metrics
+	toolDefs []Tool
+	logger   *zap.Logger
 }
 
 // NewService builds the service over the given module counters: the SDK
-// client is constructed internally from the injected HTTP client while the
-// counters come from the private Metrics provider (decision D17). An empty
-// API key keeps the process bootable in fallback-only mode.
-func NewService(cfg Config, httpClient *http.Client, metrics *Metrics, logger *zap.Logger) *Service {
+// client is constructed internally from the injected HTTP client, the tool
+// definitions come from the fx "tools" group and are stored for every
+// completion (decision D14), while the counters come from the private
+// Metrics provider (decision D17). An empty API key keeps the process
+// bootable in fallback-only mode.
+func NewService(
+	cfg Config,
+	httpClient *http.Client,
+	metrics *Metrics,
+	logger *zap.Logger,
+	toolDefs []Tool,
+) *Service {
 	return &Service{
-		client:  newOpenAIClient(cfg, httpClient, logger),
-		config:  cfg,
-		metrics: metrics,
-		logger:  logger,
+		client:   newOpenAIClient(cfg, httpClient, logger),
+		config:   cfg,
+		metrics:  metrics,
+		toolDefs: toolDefs,
+		logger:   logger,
 	}
 }
 
-// Complete requests one chat completion without tools under the configured
-// wall-clock timeout.
-func (s *Service) Complete(ctx context.Context, messages []Message) (string, error) {
-	completion, err := s.CompleteWithTools(ctx, messages, nil)
-	if err != nil {
-		return "", err
-	}
-
-	if strings.TrimSpace(completion.Content) == "" {
-		return "", fmt.Errorf("completion unavailable: %w", ErrUnavailable)
-	}
-
-	return completion.Content, nil
-}
-
-// CompleteWithTools requests one chat completion offering the given function
-// tools under the configured wall-clock timeout. The result carries plain
-// text, model-requested tool calls, or both; an answer with neither is
-// unavailable.
-func (s *Service) CompleteWithTools(
-	ctx context.Context,
-	messages []Message,
-	tools []Tool,
-) (Completion, error) {
+// Complete requests one chat completion offering the stored tool definitions
+// under the configured wall-clock timeout. The result carries plain text,
+// model-requested tool calls, or both; an answer with neither is unavailable.
+func (s *Service) Complete(ctx context.Context, messages []Message) (Completion, error) {
 	s.metrics.IncRequest()
 
 	if s.client == nil {
@@ -78,8 +68,8 @@ func (s *Service) CompleteWithTools(
 		Model:               s.config.Model,
 		MaxCompletionTokens: param.NewOpt(int64(s.config.MaxTokens)),
 	}
-	if len(tools) > 0 {
-		params.Tools = toTools(tools)
+	if len(s.toolDefs) > 0 {
+		params.Tools = toTools(s.toolDefs)
 	}
 
 	completion, err := s.client.Chat.Completions.New(callCtx, params)

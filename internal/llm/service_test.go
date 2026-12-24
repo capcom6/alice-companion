@@ -2,8 +2,11 @@ package llm_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,9 +27,10 @@ const completionPayload = `{"id":"x","object":"chat.completion","created":0,"mod
 // newService builds the module entry point under test. The former llm.Client
 // merged into llm.Service (decision D15/C3): the SDK client is constructed
 // internally from the injected HTTP client, so transport injection flows
-// through httpClient exactly as before.
+// through httpClient exactly as before. These tests keep the text-only path:
+// the tool defs parameter is nil (decision D14, empty group).
 func newService(config llm.Config, httpClient *http.Client, metrics *llm.Metrics, logger *zap.Logger) *llm.Service {
-	return llm.NewService(config, httpClient, metrics, logger)
+	return llm.NewService(config, httpClient, metrics, logger, nil)
 }
 
 func TestClientCompletesThroughInjectedHTTPClient(t *testing.T) {
@@ -48,12 +52,93 @@ func TestClientCompletesThroughInjectedHTTPClient(t *testing.T) {
 	}
 	client := newService(config, srv.Client(), metrics, zap.NewNop())
 
-	answer, err := client.Complete(context.Background(), []llm.Message{
+	completion, err := client.Complete(context.Background(), []llm.Message{
 		{Role: "user", Content: "привет"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "Привет! Чем помочь?", answer)
+	assert.Equal(t, "Привет! Чем помочь?", completion.Content)
 	assert.InDelta(t, 1.0, testutil.ToFloat64(metrics.Requests), 0.001)
+}
+
+// recordingTransport records the raw body of each completion request and
+// answers with the fixed completion payload, so a test can assert the wire
+// shape of the tools parameter. RoundTrip runs synchronously on the caller's
+// goroutine, so no locking is needed.
+type recordingTransport struct {
+	body []byte
+}
+
+func (rt *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	rt.body = body
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Body:       io.NopCloser(strings.NewReader(completionPayload)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Request:    req,
+	}, nil
+}
+
+// TestCompleteAttachesStoredToolDefs pins decision D14: the service stores
+// the tool definitions handed to NewService and offers them on every
+// Complete request, while an empty list keeps the text-only path with no
+// tools parameter on the wire.
+func TestCompleteAttachesStoredToolDefs(t *testing.T) {
+	t.Parallel()
+
+	config := llm.Config{
+		BaseURL:   "http://llm.test/v1",
+		Model:     "test-model",
+		APIKey:    "sk-test-key",
+		Timeout:   time.Second,
+		MaxTokens: 64,
+	}
+	messages := []llm.Message{{Role: "user", Content: "привет"}}
+
+	withTools := &recordingTransport{}
+	stored := llm.NewService(
+		config,
+		&http.Client{Transport: withTools},
+		llm.NewMetrics(prometheus.NewRegistry()),
+		zap.NewNop(),
+		[]llm.Tool{{
+			Name:        "control_device",
+			Description: "test tool",
+			Parameters:  map[string]any{"type": "object"},
+		}},
+	)
+
+	completion, err := stored.Complete(context.Background(), messages)
+	require.NoError(t, err)
+	assert.Equal(t, "Привет! Чем помочь?", completion.Content)
+
+	var offered struct {
+		Tools []map[string]any `json:"tools"`
+	}
+	require.NoError(t, json.Unmarshal(withTools.body, &offered))
+	require.Len(t, offered.Tools, 1)
+	function, ok := offered.Tools[0]["function"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "control_device", function["name"])
+
+	plainTransport := &recordingTransport{}
+	plain := llm.NewService(
+		config,
+		&http.Client{Transport: plainTransport},
+		llm.NewMetrics(prometheus.NewRegistry()),
+		zap.NewNop(),
+		nil,
+	)
+
+	_, err = plain.Complete(context.Background(), messages)
+	require.NoError(t, err)
+	assert.NotContains(t, string(plainTransport.body), `"tools"`,
+		"an empty defs list must stay text-only on the wire")
 }
 
 func TestClientForcedOutageRedactsKeyAtDebugLevel(t *testing.T) {

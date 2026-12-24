@@ -77,13 +77,13 @@ type Service struct {
 	logger      *zap.Logger
 	iotService  *iot.Service
 	toolService *tools.Service
-	tools       []llm.Tool
 }
 
 // New creates the chat pipeline service. The persona system message and the
-// allowlist come precomputed in Config (built by NewConfig). The tool set is
-// taken precomputed from tools.Service so every request offers the same
-// byte-stable tools.
+// allowlist come precomputed in Config (built by NewConfig). The tool
+// definitions reach llm.Service through the fx "tools" group (decision D14),
+// so every request offers the same byte-stable tools; chat keeps
+// tools.Service only to execute the guarded tool loop.
 func New(
 	config Config,
 	client *llm.Service,
@@ -104,7 +104,6 @@ func New(
 		logger:      logger,
 		iotService:  iotService,
 		toolService: toolService,
-		tools:       toolService.Schema(),
 	}
 }
 
@@ -225,7 +224,7 @@ func (s *Service) answerTurn(
 	messages = append(messages, s.dialogs.History(key)...)
 	messages = append(messages, llm.Message{Role: "user", Content: userContent})
 
-	completion, err := s.client.CompleteWithTools(runCtx, messages, s.tools)
+	completion, err := s.client.Complete(runCtx, messages)
 	if err != nil {
 		s.metrics.IncFallback()
 		s.logger.Debug("instant fallback used", zap.Error(err))

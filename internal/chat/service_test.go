@@ -283,7 +283,7 @@ func newHarnessOn(t *testing.T, bunDB *bun.DB, transport http.RoundTripper, cfg 
 		Timeout:   2500 * time.Millisecond,
 		MaxTokens: 64,
 	}
-	llmService := llm.NewService(llmCfg, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop())
+	llmService := llm.NewService(llmCfg, &http.Client{Transport: transport}, llm.NewMetrics(reg), zap.NewNop(), nil)
 
 	memMetrics := memory.NewMetrics(reg)
 	memService := memory.New(memory.NewRepository(bunDB), memMetrics)

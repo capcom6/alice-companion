@@ -35,13 +35,14 @@ func newOpenAIClient(config Config, httpClient *http.Client, logger *zap.Logger)
 }
 
 // Module wires the completion service: only *Service is resolvable across
-// modules; the SDK client is built inside NewService and the counters come
+// modules; the SDK client is built inside NewService, the tool definitions
+// arrive through the fx "tools" group (decision D14) and the counters come
 // from the private Metrics provider (owner rule D12, decision D17).
 func Module() fx.Option {
 	return fx.Module(
 		"llm",
 		logger.WithNamedLogger("llm"),
 		fx.Provide(NewMetrics, fx.Private),
-		fx.Provide(NewService),
+		fx.Provide(fx.Annotate(NewService, fx.ParamTags("", "", "", "", `group:"tools"`))),
 	)
 }
