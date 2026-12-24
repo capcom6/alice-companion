@@ -221,11 +221,7 @@ func (tr *fakeLLMTransport) toolsState() [][]map[string]any {
 }
 
 func testChatConfig(deadline time.Duration) chat.Config {
-	return chat.Config{
-		Deadline: deadline,
-		Name:     testPersonaName,
-		Prompt:   "",
-	}
+	return chat.NewConfig(deadline, testPersonaName, "", nil)
 }
 
 // testHarness bundles one chat service with its LLM, IoT and memory
@@ -439,8 +435,7 @@ func TestServicePersonaPromptOverride(t *testing.T) {
 	t.Parallel()
 
 	transport := newFakeLLMTransport("Коротко.")
-	cfg := testChatConfig(testServiceDeadline)
-	cfg.Prompt = "Только свой системный текст."
+	cfg := chat.NewConfig(testServiceDeadline, testPersonaName, "Только свой системный текст.", nil)
 	harness := newService(t, transport, cfg)
 	req := authorizedTurn("привет")
 

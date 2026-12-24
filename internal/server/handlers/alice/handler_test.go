@@ -172,7 +172,7 @@ func newRealChat(t *testing.T, transport http.RoundTripper) (*chat.Service, *pro
 	)
 
 	svc := chat.New(
-		chat.Config{Deadline: testChatDeadline, Name: "Алиса", Prompt: "", AllowedUserIDs: ""},
+		chat.NewConfig(testChatDeadline, "Алиса", "", nil),
 		llmService,
 		chat.NewMetricsWith(reg),
 		chat.NewDialogStore(),

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-core-fx/config"
@@ -56,8 +57,7 @@ type exampleConfig struct {
 }
 
 type aliceConfig struct {
-	SharedSecret   string `koanf:"shared_secret"`
-	AllowedUserIDs string `koanf:"allowed_user_ids"`
+	SharedSecret string `koanf:"shared_secret"`
 }
 
 type llmConfig struct {
@@ -74,9 +74,10 @@ type iotConfig struct {
 }
 
 type chatConfig struct {
-	Deadline time.Duration `koanf:"deadline"`
-	Name     string        `koanf:"name"`
-	Prompt   string        `koanf:"prompt"`
+	Deadline       time.Duration `koanf:"deadline"`
+	Name           string        `koanf:"name"`
+	Prompt         string        `koanf:"prompt"`
+	AllowedUserIDs []string      `koanf:"allowed_user_ids"`
 }
 
 type Config struct {
@@ -133,8 +134,7 @@ func Default() Config {
 		},
 
 		Alice: aliceConfig{
-			SharedSecret:   "",
-			AllowedUserIDs: "",
+			SharedSecret: "",
 		},
 
 		LLM: llmConfig{
@@ -151,9 +151,10 @@ func Default() Config {
 		},
 
 		Chat: chatConfig{
-			Deadline: 2800 * time.Millisecond,
-			Name:     "Алиса",
-			Prompt:   "",
+			Deadline:       2800 * time.Millisecond,
+			Name:           "Алиса",
+			Prompt:         "",
+			AllowedUserIDs: []string{},
 		},
 
 		Example: exampleConfig{
@@ -174,5 +175,25 @@ func New() (Config, error) {
 		return Config{}, fmt.Errorf("failed to load config: %w", err)
 	}
 
+	cfg.Chat.AllowedUserIDs = splitAllowedUserIDs(cfg.Chat.AllowedUserIDs)
+
 	return cfg, nil
+}
+
+// splitAllowedUserIDs applies the legacy comma-and-trim parse to the loaded
+// allowlist: the env loader lifts a scalar string into a one-element slice
+// without splitting, so each element is split on commas, trimmed and emptied
+// entries are dropped. An empty result fails closed.
+func splitAllowedUserIDs(raw []string) []string {
+	ids := make([]string, 0, len(raw))
+
+	for _, entry := range raw {
+		for part := range strings.SplitSeq(entry, ",") {
+			if id := strings.TrimSpace(part); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+
+	return ids
 }

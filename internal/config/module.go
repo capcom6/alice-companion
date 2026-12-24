@@ -85,12 +85,12 @@ func Module() fx.Option {
 			}
 		}),
 		fx.Provide(func(cfg Config) chat.Config {
-			return chat.Config{
-				Deadline:       cfg.Chat.Deadline,
-				Name:           cfg.Chat.Name,
-				Prompt:         cfg.Chat.Prompt,
-				AllowedUserIDs: cfg.Alice.AllowedUserIDs,
-			}
+			return chat.NewConfig(
+				cfg.Chat.Deadline,
+				cfg.Chat.Name,
+				cfg.Chat.Prompt,
+				cfg.Chat.AllowedUserIDs,
+			)
 		}),
 		fx.Provide(func(cfg Config) example.Config {
 			return example.Config{

@@ -349,14 +349,11 @@ func newIOTHarness(
 
 // allowlistedChatConfig grants the harness user (user-1) the IoT tool path.
 func allowlistedChatConfig() chat.Config {
-	cfg := testChatConfig(testServiceDeadline)
-	cfg.AllowedUserIDs = "user-1"
-
-	return cfg
+	return chat.NewConfig(testServiceDeadline, testPersonaName, "", []string{"user-1"})
 }
 
 // TestAllowlistDeniesUserOutsideAllowlist is the allowlist deny path: an
-// authorized user who is not on ALICE__ALLOWED_USER_IDS gets refusal speech,
+// authorized user who is not on CHAT__ALLOWED_USER_IDS gets refusal speech,
 // the denied counter moves, and no platform call happens (AC: allowlist
 // deny, iot_action_denied_total, no tool execution).
 func TestAllowlistDeniesUserOutsideAllowlist(t *testing.T) {
@@ -364,8 +361,7 @@ func TestAllowlistDeniesUserOutsideAllowlist(t *testing.T) {
 
 	platform := newFakePlatform(t, 0, doneKitchenPayload)
 	transport := newScriptedTransport(toolCallCompletionPayload(`{"device":"кухня","action":"turn_on"}`))
-	cfg := testChatConfig(testServiceDeadline)
-	cfg.AllowedUserIDs = "owner-user"
+	cfg := chat.NewConfig(testServiceDeadline, testPersonaName, "", []string{"owner-user"})
 	harness := newIOTHarness(t, transport, cfg, platform, defaultIOTTimeout, zap.NewNop())
 
 	req := authorizedTurn("включи свет на кухне")
@@ -388,7 +384,7 @@ func TestEmptyAllowlistFailsClosed(t *testing.T) {
 	platform := newFakePlatform(t, 0, doneKitchenPayload)
 	transport := newScriptedTransport(toolCallCompletionPayload(`{"device":"кухня","action":"turn_on"}`))
 	cfg := testChatConfig(testServiceDeadline)
-	require.Empty(t, cfg.AllowedUserIDs)
+	require.Empty(t, cfg.Allowed)
 	harness := newIOTHarness(t, transport, cfg, platform, defaultIOTTimeout, zap.NewNop())
 
 	req := authorizedTurn("включи свет на кухне")
@@ -740,8 +736,7 @@ func TestNonAllowlistedUserStillChatsWithoutTools(t *testing.T) {
 
 	platform := newFakePlatform(t, 0, doneKitchenPayload)
 	transport := newFakeLLMTransport("Как дела?")
-	cfg := testChatConfig(testServiceDeadline)
-	cfg.AllowedUserIDs = "owner-user"
+	cfg := chat.NewConfig(testServiceDeadline, testPersonaName, "", []string{"owner-user"})
 	harness := newIOTHarness(t, transport, cfg, platform, defaultIOTTimeout, zap.NewNop())
 
 	req := authorizedTurn("привет")
@@ -986,8 +981,7 @@ func TestIOTActionDeniedCounterIncrements(t *testing.T) {
 
 		platform := newFakePlatform(t, 0, doneKitchenPayload)
 		transport := newScriptedTransport(toolCallCompletionPayload(`{"device":"кухня","action":"turn_on"}`))
-		cfg := testChatConfig(testServiceDeadline)
-		cfg.AllowedUserIDs = "owner-user"
+		cfg := chat.NewConfig(testServiceDeadline, testPersonaName, "", []string{"owner-user"})
 		harness := newIOTHarness(t, transport, cfg, platform, defaultIOTTimeout, zap.NewNop())
 
 		req := authorizedTurn("включи свет")

@@ -3,7 +3,6 @@ package chat
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -76,17 +75,15 @@ type Service struct {
 	memory      *memory.Service
 	locks       *userLocks
 	logger      *zap.Logger
-	persona     string
 	iotService  *iot.Service
 	toolService *tools.Service
-	allowed     []string
 	tools       []llm.Tool
 }
 
-// New creates the chat pipeline service and precomputes the persona system
-// message once: a non-empty Prompt is used verbatim, otherwise the default
-// template is built around Config.Name. The tool set is taken precomputed
-// from tools.Service so every request offers the same byte-stable tools.
+// New creates the chat pipeline service. The persona system message and the
+// allowlist come precomputed in Config (built by NewConfig). The tool set is
+// taken precomputed from tools.Service so every request offers the same
+// byte-stable tools.
 func New(
 	config Config,
 	client *llm.Service,
@@ -97,11 +94,6 @@ func New(
 	toolService *tools.Service,
 	logger *zap.Logger,
 ) *Service {
-	persona := config.Prompt
-	if persona == "" {
-		persona = personaTemplate(config.Name)
-	}
-
 	return &Service{
 		config:      config,
 		client:      client,
@@ -110,10 +102,8 @@ func New(
 		memory:      memory,
 		locks:       newUserLocks(),
 		logger:      logger,
-		persona:     persona,
 		iotService:  iotService,
 		toolService: toolService,
-		allowed:     parseAllowedUserIDs(config.AllowedUserIDs),
 		tools:       toolService.Schema(),
 	}
 }
@@ -206,7 +196,7 @@ func (s *Service) answerTurn(
 	runCtx, cancel := context.WithTimeout(ctx, s.config.Deadline)
 	defer cancel()
 
-	allowlisted := slices.Contains(s.allowed, userID)
+	allowlisted := s.config.Allows(userID)
 
 	var snapshot *iot.Snapshot
 	if allowlisted {
@@ -218,7 +208,7 @@ func (s *Service) answerTurn(
 		}
 	}
 
-	system := s.persona
+	system := s.config.Persona
 	if facts, recallErr := s.memory.Recall(ctx, userID); recallErr != nil {
 		s.logger.Debug("memory recall failed", zap.Error(recallErr))
 	} else if len(facts) > 0 {
@@ -417,22 +407,6 @@ func matchPrefix(s, prefix string) (string, bool) {
 	}
 
 	return strings.TrimSpace(rest), true
-}
-
-// parseAllowedUserIDs splits the configured comma-separated privileged
-// identity list, dropping empty entries. An empty result fails closed: the
-// IoT tool path stays denied for everyone.
-func parseAllowedUserIDs(raw string) []string {
-	parts := strings.Split(raw, ",")
-	ids := make([]string, 0, len(parts))
-
-	for _, part := range parts {
-		if id := strings.TrimSpace(part); id != "" {
-			ids = append(ids, id)
-		}
-	}
-
-	return ids
 }
 
 // memoryContext renders the recalled facts as an addition to the persona

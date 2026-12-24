@@ -75,19 +75,29 @@ func TestIOTConfigDefaults(t *testing.T) {
 }
 
 func TestAllowedUserIDsFromEnv(t *testing.T) {
-	t.Setenv("ALICE__ALLOWED_USER_IDS", "user-a, user-b")
+	t.Setenv("CHAT__ALLOWED_USER_IDS", "user-a, user-b")
 
 	cfg, err := config.New()
 	require.NoError(t, err)
 
-	assert.Equal(t, "user-a, user-b", cfg.Alice.AllowedUserIDs)
+	assert.Equal(t, []string{"user-a", "user-b"}, cfg.Chat.AllowedUserIDs)
+}
+
+func TestAllowedUserIDsFromEmptyEnv(t *testing.T) {
+	t.Setenv("CHAT__ALLOWED_USER_IDS", "")
+
+	cfg, err := config.New()
+	require.NoError(t, err)
+
+	assert.Empty(t, cfg.Chat.AllowedUserIDs)
 }
 
 func TestAllowedUserIDsDefaultsToEmpty(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.Default()
-	assert.Empty(t, cfg.Alice.AllowedUserIDs)
+	assert.Empty(t, cfg.Chat.AllowedUserIDs)
+	assert.Empty(t, cfg.Alice.SharedSecret)
 }
 
 func TestChatConfigFromEnv(t *testing.T) {
