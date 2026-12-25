@@ -11,6 +11,7 @@ func Module() fx.Option {
 	return fx.Module(
 		"chat",
 		logger.WithNamedLogger("chat"),
+		fx.Provide(NewMetrics, fx.Private),
 		fx.Provide(NewDialogStore, fx.Private),
 		fx.Provide(New),
 	)

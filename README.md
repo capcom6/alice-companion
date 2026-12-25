@@ -18,7 +18,7 @@
 <h3 align="center">alice-companion</h3>
 
   <p align="center">
-    Go backend for an Alice voice skill — LLM dialog with persona, Yandex TTS shaping, and instant fallback.
+    Go backend for an Alice voice skill — LLM dialog with persona, Yandex TTS shaping, cross-session memory, and guarded smart-home control with instant fallback.
     <br />
     <a href="https://github.com/capcom6/alice-companion"><strong>Explore the docs »</strong></a>
     <br />
@@ -40,6 +40,7 @@
   - [Installation](#installation)
 - [Usage](#usage)
   - [Cross-session memory](#cross-session-memory)
+  - [Smart-home control](#smart-home-control)
 - [Configuration](#configuration)
   - [Alice webhook URL](#alice-webhook-url)
 - [Roadmap](#roadmap)
@@ -53,12 +54,12 @@
 <!-- ABOUT THE PROJECT -->
 ## About The Project
 
-alice-companion is a Go service that answers Alice Dialogs webhooks. Each turn runs a short persona dialog: authorized sessions call an OpenAI-compatible LLM under a wall-clock deadline with user facts and recent context recalled from SQLite, replies are stripped and shaped for Yandex TTS, and any failure falls back instantly to a greeting or echo so the skill never stalls.
+alice-companion is a Go service that answers Alice Dialogs webhooks. Each turn runs a short persona dialog: authorized sessions call an OpenAI-compatible LLM under a wall-clock deadline with user facts and recent context recalled from SQLite, replies are stripped and shaped for Yandex TTS, and any failure falls back instantly to a greeting or echo so the skill never stalls. Allowlisted users can also ask the assistant to switch smart-home devices on or off or set their brightness; the spoken answer is always a deterministic post-action report, never a second model completion.
 
 It ships with:
 
 * `POST /api/v1/alice/webhook` authenticated by a shared secret in the URL `key` parameter.
-* LLM dialog with configurable persona, short-term dialog history, persistent cross-session memory, and fallback-only mode when no API key is set.
+* LLM dialog with configurable persona, short-term dialog history, persistent cross-session memory, guarded Yandex Smart Home device control for allowlisted users, and fallback-only mode when no API key is set.
 * SQLite persistence (pure-Go driver) with Goose migrations.
 * HTTP server on Fiber with dependency injection via Uber Fx, OpenAPI docs, and health endpoints.
 * CLI commands (`serve`, one-shot `example`).
@@ -72,7 +73,8 @@ It ships with:
 * **TTS shaping** — markdown/SSML stripped, sentence count capped, Yandex pause markup injected; raw output never opens markup by accident.
 * **Short-term dialog context** — bounded in-memory history (64 dialogs × 6 turns) keyed by user, not by application id.
 * **Cross-session memory** — explicit facts and bounded turn history persisted in SQLite per user; facts are recalled into the persona prompt, and `запомни` / `забудь` add or clear them. Anonymous turns store nothing.
-* **Observability** — Prometheus counters for LLM requests and fallbacks (`alice_llm_*`) and memory recall hits (`alice_memory_hits_total`), plus structured request logs.
+* **Smart-home control** — allowlisted users (`CHAT__ALLOWED_USER_IDS`) can switch Yandex Smart Home devices on/off or set brightness by voice; everyone else keeps chat, greeting and echo. Answers are deterministic post-action reports; failures degrade to a state-only summary with no actuation claim.
+* **Observability** — Prometheus counters for LLM requests and fallbacks (`alice_llm_*`), memory recall hits (`alice_memory_hits_total`), IoT actions (`alice_iot_actions_total`) and IoT denials (`alice_iot_action_denied_total`), plus structured request logs.
 * **SQLite out of the box** — no external database server; migrations run on startup via Goose.
 
 ### Built With
@@ -170,6 +172,7 @@ Dialog behavior:
 * With an API key configured, authorized turns call the LLM under a per-turn wall-clock deadline; on any failure the service answers with the same instant fallback.
 * Without an API key the service boots in fallback-only mode and never calls an LLM.
 * Turns for one user are serialized, so a `забудь` cannot race a turn already in flight.
+* Device control is fail-closed: only user IDs listed in `CHAT__ALLOWED_USER_IDS` reach the smart-home path, and only when `IOT__TOKEN` is set.
 
 ### Cross-session memory
 
@@ -193,6 +196,24 @@ curl -sS -X POST 'http://127.0.0.1:3000/api/v1/alice/webhook?key=<secret>' \
 
 The ordered scenarios in [`requests.http`](requests.http) exercise remember, recall, forget, and the `alice_memory_hits_total` counter.
 
+### Smart-home control
+
+Authorized turns (those with `session.user.user_id`) for user IDs listed in `CHAT__ALLOWED_USER_IDS` can control Yandex Smart Home devices by voice, provided `IOT__TOKEN` is set. The device snapshot is fetched from the Yandex Smart Home user API (cached for 30 s) and injected into the user turn; the model then calls the single `control_device` tool. Everyone else keeps chat, greeting and echo — an empty allowlist disables device control for everyone.
+
+| Voice request                     | Effect                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------- |
+| «включи свет» / «выключи лампу»   | Switches the named device on or off; answered with a deterministic report («Готово: …»). |
+| «установи яркость лампы на 50»   | Sets brightness (0–100) on the named device.                           |
+| device request from anyone else   | Answered with «Извините, управление устройствами вам недоступно.» and counted in `alice_iot_action_denied_total`; no platform call is made. |
+| device request while home is down | Answered with «Дом сейчас недоступен, попробуйте позже.»; a tool failure with nothing executed yet degrades to a state-only summary («Состояние дома: …») with no actuation claim. |
+
+Only reversible on/off and brightness actions are in the v1 allowlist; each turn issues at most two platform calls inside the chat deadline. Device names resolve case-insensitively by id, name or alias from the snapshot. The Yandex token is sent only as a Bearer credential and is redacted from logs and errors.
+
+```sh
+IOT__TOKEN=y0_...                          # Yandex Smart Home OAuth token; empty disables IoT
+CHAT__ALLOWED_USER_IDS='["user-1"]'        # session.user.user_id values allowed to control devices
+```
+
 Quality checks:
 
 ```sh
@@ -211,12 +232,14 @@ make coverage
 
 Configuration loads through `go-core-fx/config` with precedence: optional YAML file < `.env` < process environment. Copy [`.env.example`](.env.example) to `.env` — it is the full reference for every variable, its format, and its default.
 
-The app boots with no environment variables set. These two are required for the service to work as intended:
+The app boots with no environment variables set. These are required for the service to work as intended:
 
 | Variable               | Purpose                                                                    |
 | ---------------------- | -------------------------------------------------------------------------- |
 | `ALICE__SHARED_SECRET` | Webhook secret; an empty value rejects every request with 401              |
 | `LLM__API_KEY`         | Enables the LLM dialog; empty keeps the app in fallback-only greeting/echo |
+| `IOT__TOKEN`           | Yandex Smart Home OAuth token; empty disables device control, chat keeps working |
+| `CHAT__ALLOWED_USER_IDS` | User IDs allowed to control devices; empty disables device control for everyone (fail-closed) |
 
 All other variables are optional and documented with defaults and examples in [`.env.example`](.env.example).
 
@@ -237,6 +260,7 @@ The Alice Dialogs webhook is `POST /api/v1/alice/webhook?key=<secret>`, where `<
 - [x] Alice webhook with shared-secret auth
 - [x] LLM dialog with persona and fallback
 - [x] Cross-session memory (SQLite facts and bounded turn history)
+- [x] Smart-home control (allowlisted Yandex devices, deterministic reports)
 - [ ] Auth middleware and RBAC
 - [ ] CI release pipeline hardening
 
