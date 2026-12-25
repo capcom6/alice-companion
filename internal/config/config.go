@@ -67,10 +67,16 @@ type llmConfig struct {
 	MaxTokens int           `koanf:"max_tokens"`
 }
 
+type iotConfig struct {
+	Token   string        `koanf:"token"`
+	Timeout time.Duration `koanf:"timeout"`
+}
+
 type chatConfig struct {
-	Deadline time.Duration `koanf:"deadline"`
-	Name     string        `koanf:"name"`
-	Prompt   string        `koanf:"prompt"`
+	Deadline       time.Duration `koanf:"deadline"`
+	Name           string        `koanf:"name"`
+	Prompt         string        `koanf:"prompt"`
+	AllowedUserIDs []string      `koanf:"allowed_user_ids"`
 }
 
 type Config struct {
@@ -81,6 +87,7 @@ type Config struct {
 
 	Alice aliceConfig `koanf:"alice"`
 	LLM   llmConfig   `koanf:"llm"`
+	IOT   iotConfig   `koanf:"iot"`
 	Chat  chatConfig  `koanf:"chat"`
 
 	Example exampleConfig `koanf:"example"`
@@ -137,10 +144,16 @@ func Default() Config {
 			MaxTokens: 160,
 		},
 
+		IOT: iotConfig{
+			Token:   "",
+			Timeout: 750 * time.Millisecond,
+		},
+
 		Chat: chatConfig{
-			Deadline: 2800 * time.Millisecond,
-			Name:     "Алиса",
-			Prompt:   "",
+			Deadline:       2800 * time.Millisecond,
+			Name:           "Алиса",
+			Prompt:         "",
+			AllowedUserIDs: []string{},
 		},
 
 		Example: exampleConfig{

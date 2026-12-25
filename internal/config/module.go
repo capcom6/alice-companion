@@ -4,6 +4,7 @@ import (
 	"github.com/capcom6/alice-companion/internal/alice"
 	"github.com/capcom6/alice-companion/internal/chat"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/go-core-fx/cachefx"
 	"github.com/go-core-fx/fiberfx"
@@ -40,6 +41,7 @@ func Module() fx.Option {
 					MaxIdleConns:        cfg.HTTPClient.MaxIdleConns,
 					MaxIdleConnsPerHost: cfg.HTTPClient.MaxIdleConnsPerHost,
 					IdleConnTimeout:     cfg.HTTPClient.IdleConnTimeout,
+					MaxResponseBody:     0,
 					TLS: httpfx.TLSConfig{
 						RootCAFile:          cfg.HTTPClient.TLS.RootCAFile,
 						RootCAPEM:           cfg.HTTPClient.TLS.RootCAPEM,
@@ -77,12 +79,19 @@ func Module() fx.Option {
 				MaxTokens: cfg.LLM.MaxTokens,
 			}
 		}),
-		fx.Provide(func(cfg Config) chat.Config {
-			return chat.Config{
-				Deadline: cfg.Chat.Deadline,
-				Name:     cfg.Chat.Name,
-				Prompt:   cfg.Chat.Prompt,
+		fx.Provide(func(cfg Config) iot.Config {
+			return iot.Config{
+				Token:   cfg.IOT.Token,
+				Timeout: cfg.IOT.Timeout,
 			}
+		}),
+		fx.Provide(func(cfg Config) chat.Config {
+			return chat.NewConfig(
+				cfg.Chat.Deadline,
+				cfg.Chat.Name,
+				cfg.Chat.Prompt,
+				cfg.Chat.AllowedUserIDs,
+			)
 		}),
 		fx.Provide(func(cfg Config) example.Config {
 			return example.Config{
