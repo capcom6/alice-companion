@@ -54,7 +54,7 @@ func newTestService(t *testing.T, dsn string) (*bun.DB, *memory.Service, *memory
 	t.Helper()
 
 	bunDB := openMigratedDB(t, dsn)
-	metrics := memory.NewMetricsWith(prometheus.NewRegistry())
+	metrics := memory.NewMetrics(prometheus.NewRegistry())
 	service := memory.New(memory.NewRepository(bunDB), metrics)
 
 	return bunDB, service, metrics

@@ -9,9 +9,11 @@ import (
 	"github.com/capcom6/alice-companion/internal/config"
 	"github.com/capcom6/alice-companion/internal/db"
 	"github.com/capcom6/alice-companion/internal/example"
+	"github.com/capcom6/alice-companion/internal/iot"
 	"github.com/capcom6/alice-companion/internal/llm"
 	"github.com/capcom6/alice-companion/internal/memory"
 	"github.com/capcom6/alice-companion/internal/server"
+	"github.com/capcom6/alice-companion/internal/tools"
 	"github.com/go-core-fx/bunfx"
 	"github.com/go-core-fx/cachefx"
 	"github.com/go-core-fx/fiberfx"
@@ -21,6 +23,7 @@ import (
 	"github.com/go-core-fx/logger"
 	"github.com/go-core-fx/sqlfx"
 	"github.com/go-core-fx/validatorfx"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urfave/cli/v3"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
@@ -90,6 +93,9 @@ func options(version healthfx.Version) []fx.Option {
 		cache.Module(),
 		db.Module(),
 		server.Module(),
+		// App-level Registerer every module Metrics provider resolves from
+		// (decision D17).
+		fx.Provide(func() prometheus.Registerer { return prometheus.DefaultRegisterer }),
 		//
 		// BUSINESS MODULES
 		fx.Supply(version),
@@ -97,6 +103,8 @@ func options(version healthfx.Version) []fx.Option {
 		llm.Module(),
 		memory.Module(),
 		chat.Module(),
+		iot.Module(),
+		tools.Module(),
 
 		fx.Invoke(func(lc fx.Lifecycle, logger *zap.Logger) {
 			lc.Append(fx.Hook{
