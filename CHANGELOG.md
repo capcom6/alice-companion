@@ -9,6 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New Features
 
+#### Smart-Home Control
+
+- **Voice device control** — allowlisted users (`CHAT__ALLOWED_USER_IDS`, JSON array of `session.user.user_id` values) can switch Yandex Smart Home devices on/off or set their brightness by voice via the single `control_device` tool; device names resolve case-insensitively by id, name or alias from the platform snapshot
+  ```bash
+  IOT__TOKEN=y0_...                          # Yandex Smart Home OAuth token; empty disables IoT
+  IOT__TIMEOUT=750ms                         # per-call timeout (default)
+  CHAT__ALLOWED_USER_IDS='["user-1"]'        # empty fails closed — device control off for everyone
+  ```
+- **Deterministic post-action reports** — tool turns are answered with a local report («Готово: …» / «Не удалось: …») built from the platform result, never a second model completion; at most two platform calls per turn inside the chat deadline
+- **Fail-closed denies** — anonymous turns and users outside the allowlist are refused before any tool work («Извините, управление устройствами вам недоступно.») and counted in `alice_iot_action_denied_total`; an unavailable home answers («Дом сейчас недоступен, попробуйте позже.») and a tool failure with nothing executed yet degrades to a state-only summary («Состояние дома: …») with no actuation claim
+- **Snapshot context** — for allowlisted turns the device snapshot (30 s cache) is injected into the user-turn tail so the system prompt and tool prefix stay byte-stable and cacheable
+
+#### Observability
+
+- **IoT metrics** — Prometheus counters for device actions (`alice_iot_actions_total`) and IoT denials (`alice_iot_action_denied_total`)
+
+## [0.2.0] - 2026-12-21
+
+### New Features
+
+#### Cross-Session Memory
+
+- **Per-user memory** — explicit facts are stored in SQLite keyed by `session.user.user_id` and recalled into the persona prompt (up to 10 most recent facts) across sessions and restarts; bounded turn history (newest 24 turns per user) is persisted alongside
+  ```
+  запомни меня зовут Аня   → Хорошо, запомню.   (stored without an LLM call)
+  забудь                    → Хорошо, забыла.    (clears facts, turns and in-memory dialog)
+  ```
+- **Anonymous turns store nothing** — turns without a user id never write memory rows
+
+#### Observability
+
+- **Memory metrics** — Prometheus counter for recall hits (`alice_memory_hits_total`)
+
+## [0.1.0] - 2026-12-17
+
+### New Features
+
 #### LLM Dialog
 
 - **LLM-backed dialog** — authorized webhook turns now call an OpenAI-compatible chat completions API under a per-request wall-clock deadline (`CHAT__DEADLINE`, default `2800ms`); replies are capped to three short sentences
